@@ -1,8 +1,8 @@
 {
-  "generatedAt": "2026-12-07T19:27:23.364Z",
-  "totalSkills": 821,
-  "hubSkillsImported": 813,
-  "totalResourceFiles": 3111,
+  "generatedAt": "2026-12-07T20:05:03.040Z",
+  "totalSkills": 822,
+  "hubSkillsImported": 814,
+  "totalResourceFiles": 3113,
   "skills": [
     {
       "id": "ad-creative",
@@ -1355,8 +1355,47 @@
         "app-builder/templates/nextjs-static/TEMPLATE.md",
         "app-builder/templates/nuxt-app/TEMPLATE.md",
         "app-builder/templates/python-fastapi/TEMPLATE.md",
-        "app-builder/templates/react-native-app/TEMPLATE.md",
-        "app-builder/templates/SKILL.md"
+        "app-builder/templates/react-native-app/TEMPLATE.md"
+      ]
+    },
+    {
+      "id": "templates",
+      "slug": "templates",
+      "name": "templates",
+      "category": "app-builder",
+      "description": "Project scaffolding templates for new applications. Use when creating new projects from scratch. Contains 12 templates for various tech stacks.",
+      "tags": [
+        "templates",
+        "app",
+        "builder",
+        "project",
+        "scaffolding",
+        "for",
+        "new",
+        "applications",
+        "use",
+        "when",
+        "creating",
+        "projects",
+        "from",
+        "scratch",
+        "contains"
+      ],
+      "skillFile": "app-builder/templates/SKILL.md",
+      "resources": [
+        "app-builder/templates/astro-static/TEMPLATE.md",
+        "app-builder/templates/chrome-extension/TEMPLATE.md",
+        "app-builder/templates/cli-tool/TEMPLATE.md",
+        "app-builder/templates/electron-desktop/TEMPLATE.md",
+        "app-builder/templates/express-api/TEMPLATE.md",
+        "app-builder/templates/flutter-app/TEMPLATE.md",
+        "app-builder/templates/monorepo-turborepo/TEMPLATE.md",
+        "app-builder/templates/nextjs-fullstack/TEMPLATE.md",
+        "app-builder/templates/nextjs-saas/TEMPLATE.md",
+        "app-builder/templates/nextjs-static/TEMPLATE.md",
+        "app-builder/templates/nuxt-app/TEMPLATE.md",
+        "app-builder/templates/python-fastapi/TEMPLATE.md",
+        "app-builder/templates/react-native-app/TEMPLATE.md"
       ]
     },
     {
@@ -8858,19 +8897,8 @@
         "project",
         "needs"
       ],
-      "skillFile": "game-development/2d-games/SKILL.md",
-      "resources": [
-        "game-development/3d-games/SKILL.md",
-        "game-development/game-art/SKILL.md",
-        "game-development/game-audio/SKILL.md",
-        "game-development/game-design/SKILL.md",
-        "game-development/mobile-games/SKILL.md",
-        "game-development/multiplayer/SKILL.md",
-        "game-development/pc-games/SKILL.md",
-        "game-development/SKILL.md",
-        "game-development/vr-ar/SKILL.md",
-        "game-development/web-games/SKILL.md"
-      ]
+      "skillFile": "game-development/SKILL.md",
+      "resources": []
     },
     {
       "id": "2d-games",

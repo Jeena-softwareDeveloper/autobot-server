@@ -253,10 +253,23 @@ export function selectRelevantSkills(params: {
   });
 
   scored.sort((a, b) => b.score - a.score);
-  const top = scored
-    .filter((item) => item.score > 0)
-    .slice(0, params.maxCount ?? 3)
-    .map((item) => hydrateSkillFromDisk(item.skill));
+  const maxCount = params.maxCount ?? 3;
+  const seenSlugs = new Set<string>();
+  const top: LoadedAgentSkill[] = [];
+  for (const item of scored) {
+    if (item.score <= 0) {
+      break;
+    }
+    const dedupeKey = item.skill.slug.toLowerCase();
+    if (seenSlugs.has(dedupeKey)) {
+      continue;
+    }
+    seenSlugs.add(dedupeKey);
+    top.push(hydrateSkillFromDisk(item.skill));
+    if (top.length >= maxCount) {
+      break;
+    }
+  }
 
   if (top.length > 0) {
     return top;

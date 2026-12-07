@@ -15,6 +15,14 @@ const COMMUNITY_DIR = path.join(
   'pieces',
   'community'
 );
+const CORE_DIR = path.join(
+  SERVER_ROOT,
+  '_opensource_repos',
+  'activepieces',
+  'packages',
+  'pieces',
+  'core'
+);
 const SHIM_TS_PATH = path.join(SERVER_ROOT, 'src', 'modules', 'engine', 'apRuntimeShim.ts');
 const OUT_DIR = path.join(SERVER_ROOT, 'src', 'modules', 'engine', 'compiled_pieces');
 const SHIM_OUT_PATH = path.join(OUT_DIR, '_apRuntimeShim.cjs');
@@ -141,9 +149,13 @@ function createPieceCompilerPlugin() {
 
         if (spec.startsWith('@activepieces/piece-')) {
           const pieceDirName = spec.replace('@activepieces/piece-', '').split('/')[0];
-          const targetIndex = path.join(COMMUNITY_DIR, pieceDirName, 'src', 'index.ts');
-          if (fs.existsSync(targetIndex)) {
-            return { path: targetIndex };
+          const communityIndex = path.join(COMMUNITY_DIR, pieceDirName, 'src', 'index.ts');
+          if (fs.existsSync(communityIndex)) {
+            return { path: communityIndex };
+          }
+          const coreIndex = path.join(CORE_DIR, pieceDirName, 'src', 'index.ts');
+          if (fs.existsSync(coreIndex)) {
+            return { path: coreIndex };
           }
           const named = extractNamedImports(args.importer, spec);
           return {
@@ -234,6 +246,9 @@ const zCompat = new Proxy(baseZod, {
     if (prop === 'nullable') {
       return (inner) => attachCheck(inner && typeof inner.nullable === 'function' ? inner.nullable() : target.any().nullable());
     }
+    if (prop === 'nullish') {
+      return (inner) => attachCheck(inner && typeof inner.nullish === 'function' ? inner.nullish() : target.any().nullish());
+    }
     const val = target[prop];
     if (typeof val === 'function') {
       return wrapSchemaFn(val);
@@ -257,6 +272,7 @@ out.looseObject = wrapSchemaFn(baseZod.object);
 out.strictObject = wrapSchemaFn(baseZod.object);
 out.optional = (inner) => attachCheck(inner && typeof inner.optional === 'function' ? inner.optional() : baseZod.any().optional());
 out.nullable = (inner) => attachCheck(inner && typeof inner.nullable === 'function' ? inner.nullable() : baseZod.any().nullable());
+out.nullish = (inner) => attachCheck(inner && typeof inner.nullish === 'function' ? inner.nullish() : baseZod.any().nullish());
 for (const k of ['string','number','boolean','object','array','enum','union','literal','record','any','unknown','tuple','date']) {
   if (typeof baseZod[k] === 'function') {
     out[k] = wrapSchemaFn(baseZod[k]);
@@ -470,20 +486,30 @@ async function compileAllPieces() {
     external: ['zod', 'node:*']
   });
 
-  const pieceDirs = fs
-    .readdirSync(COMMUNITY_DIR, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => entry.name)
-    .sort((a, b) => a.localeCompare(b));
+  const pieceSources = [];
+  for (const dirEntry of fs.readdirSync(COMMUNITY_DIR, { withFileTypes: true })) {
+    if (dirEntry.isDirectory()) {
+      pieceSources.push({ dirName: dirEntry.name, baseDir: COMMUNITY_DIR, tier: 'community' });
+    }
+  }
+  if (fs.existsSync(CORE_DIR)) {
+    const existingNames = new Set(pieceSources.map((p) => p.dirName));
+    for (const dirEntry of fs.readdirSync(CORE_DIR, { withFileTypes: true })) {
+      if (dirEntry.isDirectory() && !existingNames.has(dirEntry.name)) {
+        pieceSources.push({ dirName: dirEntry.name, baseDir: CORE_DIR, tier: 'core' });
+      }
+    }
+  }
+  pieceSources.sort((a, b) => a.dirName.localeCompare(b.dirName));
 
   const catalog = [];
   const failures = [];
   let totalActions = 0;
   let totalTriggers = 0;
 
-  const compileOnePiece = async (dirName) => {
-    const entryTs = path.join(COMMUNITY_DIR, dirName, 'src', 'index.ts');
-    const entryJs = path.join(COMMUNITY_DIR, dirName, 'src', 'index.js');
+  const compileOnePiece = async ({ dirName, baseDir }) => {
+    const entryTs = path.join(baseDir, dirName, 'src', 'index.ts');
+    const entryJs = path.join(baseDir, dirName, 'src', 'index.js');
     const entryPoint = fs.existsSync(entryTs)
       ? entryTs
       : fs.existsSync(entryJs)
@@ -566,10 +592,10 @@ async function compileAllPieces() {
     }
   };
 
-  const BATCH_SIZE = 10;
-  for (let i = 0; i < pieceDirs.length; i += BATCH_SIZE) {
-    const batch = pieceDirs.slice(i, i + BATCH_SIZE);
-    await Promise.all(batch.map((dirName) => compileOnePiece(dirName)));
+  const BATCH_SIZE = 12;
+  for (let i = 0; i < pieceSources.length; i += BATCH_SIZE) {
+    const batch = pieceSources.slice(i, i + BATCH_SIZE);
+    await Promise.all(batch.map((entry) => compileOnePiece(entry)));
   }
 
   catalog.sort((a, b) => a.appKey.localeCompare(b.appKey));
@@ -593,7 +619,7 @@ async function compileAllPieces() {
   );
 
   process.stdout.write(
-    `Compiled ${catalog.length}/${pieceDirs.length} Activepieces community pieces (${totalActions} actions, ${totalTriggers} triggers, ${failures.length} failures)\n`
+    `Compiled ${catalog.length}/${pieceSources.length} Activepieces pieces (${totalActions} actions, ${totalTriggers} triggers, ${failures.length} failures)\n`
   );
   if (failures.length > 0) {
     process.stdout.write(`Failures: ${JSON.stringify(failures, null, 2)}\n`);

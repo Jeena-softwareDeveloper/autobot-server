@@ -254,6 +254,42 @@ export const AGENT_STEP_TEST_TIMEOUT_MS = 60000;
 export const AI_PROVIDER_CAPABILITIES: Record<string, unknown> = {};
 export const OPENAI_COMPATIBLE_VENDOR_BASE_URLS: Record<string, string> = {};
 
+export enum FieldType {
+  TEXT = 'TEXT',
+  NUMBER = 'NUMBER',
+  DATE = 'DATE',
+  DATETIME = 'DATETIME',
+  STATIC_DROPDOWN = 'STATIC_DROPDOWN'
+}
+
+export enum FilterOperator {
+  EQ = 'eq',
+  NEQ = 'neq',
+  GT = 'gt',
+  GTE = 'gte',
+  LT = 'lt',
+  LTE = 'lte',
+  CO = 'co',
+  EXISTS = 'exists',
+  NOT_EXISTS = 'not_exists'
+}
+
+export enum TableWebhookEventType {
+  RECORD_CREATED = 'RECORD_CREATED',
+  RECORD_UPDATED = 'RECORD_UPDATED',
+  RECORD_DELETED = 'RECORD_DELETED'
+}
+
+export enum TableAutomationTrigger {
+  ON_NEW_RECORD = 'ON_NEW_RECORD',
+  ON_UPDATE_RECORD = 'ON_UPDATE_RECORD'
+}
+
+export enum TableAutomationStatus {
+  ENABLED = 'ENABLED',
+  DISABLED = 'DISABLED'
+}
+
 export const DEFAULT_CONNECTION_DISPLAY_NAME = 'Connection';
 export const DEDUPE_KEY_PROPERTY = '_dedupe_key';
 export const AUTHENTICATION_PROPERTY_NAME = 'auth';

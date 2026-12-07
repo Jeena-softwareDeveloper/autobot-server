@@ -26,10 +26,15 @@ function findSkillDirs(dir, baseDir) {
     if (!entry.isDirectory()) {
       continue;
     }
-    if (RESOURCE_DIRS.includes(entry.name.toLowerCase()) || entry.name.startsWith('.')) {
+    if (entry.name.startsWith('.')) {
       continue;
     }
-    results.push(...findSkillDirs(path.join(dir, entry.name), baseDir));
+    const subDir = path.join(dir, entry.name);
+    const subHasSkill = fs.existsSync(path.join(subDir, 'SKILL.md'));
+    if (RESOURCE_DIRS.includes(entry.name.toLowerCase()) && !subHasSkill) {
+      continue;
+    }
+    results.push(...findSkillDirs(subDir, baseDir));
   }
 
   return results;
@@ -131,10 +136,12 @@ function importAllSkills() {
     fs.cpSync(srcSkillDir, destSkillDir, { recursive: true, force: true });
 
     const allFiles = collectFilesRecursively(destSkillDir, DEST_SKILLS_DIR);
+    const exactSkillRel = `${relFromSkillsRoot}/SKILL.md`;
     const skillMdFile =
+      allFiles.find((f) => f.toLowerCase() === exactSkillRel.toLowerCase()) ??
       allFiles.find((f) => f.toLowerCase().endsWith('/skill.md')) ??
-      `${relFromSkillsRoot}/SKILL.md`;
-    const resources = allFiles.filter((f) => f !== skillMdFile);
+      exactSkillRel;
+    const resources = allFiles.filter((f) => f !== skillMdFile && !f.toLowerCase().endsWith('/skill.md'));
     totalResourceFiles += resources.length;
 
     const fullSkillPath = path.join(DEST_SKILLS_DIR, skillMdFile);
