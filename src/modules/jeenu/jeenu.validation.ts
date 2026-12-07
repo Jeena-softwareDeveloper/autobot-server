@@ -10,5 +10,11 @@ export const jeenuChatBodySchema = z.object({
   history: z.array(jeenuChatMessageSchema).max(12).optional().default([])
 });
 
+export const jeenuApproveBodySchema = z.object({
+  pendingActionId: z.string().uuid(),
+  decision: z.enum(['APPROVE', 'REJECT']).default('APPROVE')
+});
+
 export type JeenuChatMessageInput = z.infer<typeof jeenuChatMessageSchema>;
 export type JeenuChatInput = z.infer<typeof jeenuChatBodySchema>;
+export type JeenuApproveInput = z.infer<typeof jeenuApproveBodySchema>;

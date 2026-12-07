@@ -3,11 +3,14 @@ import { boss } from '../../config/queue.js';
 import { normalizeIndianPhoneE164 } from '../../integrations/serperClient.js';
 import { sendTextMessage, verifyWebhookSignature } from '../../integrations/whatsappClient.js';
 import { AppError } from '../../utils/appError.js';
-import { decryptSecret } from '../../utils/crypto.js';
 import {
   buildCursorPage,
   normalizeCursorPagination
 } from '../../utils/cursorPagination.js';
+import {
+  extractWhatsAppClientCredentials,
+  universalIntegrations
+} from '../engine/universalIntegrations.js';
 import { inboxRepository } from './inbox.repository.js';
 import {
   whatsappWebhookPayloadSchema,
@@ -28,21 +31,6 @@ export type AiReplyJob = {
   leadId: string;
   inboundMessageText: string;
 };
-
-function extractPhoneNumberId(
-  externalAccountId: string,
-  metadataJson: unknown
-): string {
-  if (
-    metadataJson &&
-    typeof metadataJson === 'object' &&
-    'phoneNumberId' in metadataJson &&
-    typeof (metadataJson as Record<string, unknown>)['phoneNumberId'] === 'string'
-  ) {
-    return (metadataJson as Record<string, string>)['phoneNumberId'] ?? externalAccountId;
-  }
-  return externalAccountId;
-}
 
 function extractInboundMessageText(message: {
   text?: { body: string };
@@ -104,30 +92,25 @@ export class InboxService {
     conversationId: string,
     input: SendHumanMessageInput
   ) {
-    const [conversation, waConnection] = await Promise.all([
+    const [conversation, rawWaCreds] = await Promise.all([
       inboxRepository.findConversationScoped(tenantId, conversationId),
-      inboxRepository.findConnectedWhatsAppOAuth(tenantId)
+      universalIntegrations.getTenantCredentials(tenantId, 'whatsapp')
     ]);
+    const waCreds = extractWhatsAppClientCredentials(rawWaCreds);
 
     if (!conversation) {
       throw AppError.notFound('Conversation not found', 'CONVERSATION_NOT_FOUND');
     }
 
-    if (!waConnection || waConnection.status !== 'CONNECTED' || !waConnection.accessTokenEncrypted) {
+    if (!waCreds) {
       throw AppError.badRequest(
         'Connected WhatsApp Cloud integration is required to send messages',
         'WHATSAPP_NOT_CONNECTED'
       );
     }
 
-    const accessToken = decryptSecret(waConnection.accessTokenEncrypted);
-    const phoneNumberId = extractPhoneNumberId(
-      waConnection.externalAccountId,
-      waConnection.metadataJson
-    );
-
     const sent = await sendTextMessage(
-      { phoneNumberId, accessToken },
+      waCreds,
       conversation.lead.contactPhone,
       input.content
     );

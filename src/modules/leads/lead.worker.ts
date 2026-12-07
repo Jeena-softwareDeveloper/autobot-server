@@ -1,15 +1,17 @@
 import type PgBoss from 'pg-boss';
 import { logger } from '../../config/logger.js';
-import { prisma } from '../../config/prisma.js';
 import { generateOutreachMessage } from '../../integrations/deepseekClient.js';
 import { createEmbeddings } from '../../integrations/embeddingClient.js';
 import { requestJson } from '../../integrations/httpClient.js';
 import { normalizeIndianPhoneE164, searchPlaces } from '../../integrations/serperClient.js';
 import { sendTextMessage } from '../../integrations/whatsappClient.js';
-import { decryptSecret } from '../../utils/crypto.js';
 import { consumeQuota } from '../admin/quota.service.js';
+import { getSkillPlaybookInstructions } from '../engine/skillsRegistry.js';
+import {
+  extractWhatsAppClientCredentials,
+  universalIntegrations
+} from '../engine/universalIntegrations.js';
 import { knowledgeRepository } from '../tenants/knowledge.repository.js';
-import { whatsappService } from '../whatsapp/whatsapp.service.js';
 import { leadRepository } from './lead.repository.js';
 import {
   leadService,
@@ -32,21 +34,6 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => {
     setTimeout(resolve, ms);
   });
-}
-
-function extractPhoneNumberId(
-  externalAccountId: string,
-  metadataJson: unknown
-): string {
-  if (
-    metadataJson &&
-    typeof metadataJson === 'object' &&
-    'phoneNumberId' in metadataJson &&
-    typeof (metadataJson as Record<string, unknown>)['phoneNumberId'] === 'string'
-  ) {
-    return (metadataJson as Record<string, string>)['phoneNumberId'] ?? externalAccountId;
-  }
-  return externalAccountId;
 }
 
 export async function processDiscoverLeadsJobs(
@@ -92,23 +79,16 @@ export async function processMetaLeadIngestJobs(
   jobs: PgBoss.Job<MetaLeadIngestJob>[]
 ): Promise<void> {
   for (const job of jobs) {
-    const { tenantId, oauthConnectionId, leadgenId } = job.data;
+    const { tenantId, leadgenId } = job.data;
 
-    const oauth = await prisma.oAuthConnection.findFirst({
-      where: {
-        id: oauthConnectionId,
-        tenantId,
-        provider: 'META_ADS',
-        status: 'CONNECTED'
-      }
-    });
+    const metaCreds = await universalIntegrations.getTenantCredentials(tenantId, 'meta_ads');
 
-    if (!oauth || !oauth.accessTokenEncrypted) {
+    if (!metaCreds?.accessToken) {
       logger.warn({ jobId: job.id, tenantId }, 'Missing active META_ADS connection for leadgen');
       continue;
     }
 
-    const accessToken = decryptSecret(oauth.accessTokenEncrypted);
+    const accessToken = metaCreds.accessToken;
     const url = `https://graph.facebook.com/v21.0/${encodeURIComponent(leadgenId)}?fields=field_data,created_time`;
     const metaLead = await requestJson<MetaLeadgenResponse>(url, {
       method: 'GET',
@@ -169,18 +149,16 @@ export async function processOutreachLeadsJobs(
       continue;
     }
 
-    const [eligibility, oauthFallback, tenantContext, leads] = await Promise.all([
+    const [eligibility, rawWaCreds, tenantContext, leads] = await Promise.all([
       leadRepository.resolveOutreachEligibility(tenantId),
-      leadRepository.findConnectedOAuth(tenantId, 'WHATSAPP_CLOUD'),
+      universalIntegrations.getTenantCredentials(tenantId, 'whatsapp'),
       leadRepository.findTenantOutreachContext(tenantId),
       leadRepository.findLeadsForOutreach(tenantId, targetLeadIds)
     ]);
 
-    const hasLegacyOAuth = Boolean(
-      oauthFallback && oauthFallback.status === 'CONNECTED' && oauthFallback.accessTokenEncrypted
-    );
+    const waCreds = extractWhatsAppClientCredentials(rawWaCreds);
 
-    if (!eligibility.whatsappConnected && !hasLegacyOAuth) {
+    if (!waCreds) {
       logger.warn({ jobId: job.id, tenantId }, 'WhatsApp Business is not connected; skipping outreach');
       continue;
     }
@@ -252,6 +230,13 @@ export async function processOutreachLeadsJobs(
         break;
       }
 
+      const playbooks = getSkillPlaybookInstructions({
+        requiredKeys: ['sales-automator', 'automate-whatsapp'],
+        industry: tenantContext.businessCategory,
+        businessDetails: tenantContext.businessDetails,
+        userMessage: `${lead.aiSummary ?? ''} ${lead.source.label}`
+      });
+
       const generated = await generateOutreachMessage({
         tenantId,
         businessName: tenantContext.businessName,
@@ -265,35 +250,16 @@ export async function processOutreachLeadsJobs(
         leadSource: lead.source.label,
         companyName: lead.companyName,
         city: lead.city,
-        knowledgeContext
+        knowledgeContext,
+        playbooks
       });
 
-      let externalMessageId: string;
-      if (eligibility.whatsappConnected) {
-        const sent = await whatsappService.sendWhatsAppMessage(
-          tenantId,
-          lead.contactPhone,
-          {
-            type: 'text',
-            text: { body: generated.messageText }
-          }
-        );
-        externalMessageId = sent.externalMessageId;
-      } else if (oauthFallback?.accessTokenEncrypted) {
-        const accessToken = decryptSecret(oauthFallback.accessTokenEncrypted);
-        const phoneNumberId = extractPhoneNumberId(
-          oauthFallback.externalAccountId,
-          oauthFallback.metadataJson
-        );
-        const sent = await sendTextMessage(
-          { phoneNumberId, accessToken },
-          lead.contactPhone,
-          generated.messageText
-        );
-        externalMessageId = sent.externalMessageId;
-      } else {
-        continue;
-      }
+      const sent = await sendTextMessage(
+        waCreds,
+        lead.contactPhone,
+        generated.messageText
+      );
+      const externalMessageId = sent.externalMessageId;
 
       await leadRepository.recordOutreachMessageAndUpdateLead({
         tenantId,

@@ -174,39 +174,6 @@ export class InboxRepository {
     }));
   }
 
-  async findConnectedWhatsAppOAuth(tenantId: string) {
-    const waConn = await prisma.whatsAppConnection.findFirst({
-      where: {
-        tenantId,
-        status: 'CONNECTED'
-      }
-    });
-
-    if (waConn && waConn.accessTokenEncrypted) {
-      return {
-        tenantId: waConn.tenantId,
-        externalAccountId: waConn.phoneNumberId,
-        accessTokenEncrypted: waConn.accessTokenEncrypted,
-        metadataJson: {
-          wabaId: waConn.wabaId,
-          phoneNumberId: waConn.phoneNumberId,
-          displayPhoneNumber: waConn.displayPhoneNumber,
-          verifiedName: waConn.verifiedName
-        },
-        status: waConn.status
-      };
-    }
-
-    return prisma.oAuthConnection.findUnique({
-      where: {
-        tenantId_provider: {
-          tenantId,
-          provider: 'WHATSAPP_CLOUD'
-        }
-      }
-    });
-  }
-
   async findWhatsAppOAuthByPhoneNumberId(phoneNumberId: string) {
     const waConn = await prisma.whatsAppConnection.findFirst({
       where: {
@@ -491,6 +458,8 @@ export class InboxRepository {
         select: {
           id: true,
           businessName: true,
+          businessCategory: true,
+          businessDetails: true,
           botConfig: {
             select: {
               aiCloserEnabled: true,

@@ -112,15 +112,6 @@ export class WhatsAppRepository {
     });
   }
 
-  async findConnectedWithSecretByTenantId(tenantId: string) {
-    return prisma.whatsAppConnection.findFirst({
-      where: {
-        tenantId,
-        status: 'CONNECTED'
-      }
-    });
-  }
-
   async findConnectedByPhoneNumberId(phoneNumberId: string) {
     return prisma.whatsAppConnection.findFirst({
       where: {
@@ -137,33 +128,6 @@ export class WhatsAppRepository {
         status: true
       }
     });
-  }
-
-  async disconnectByTenantId(tenantId: string): Promise<boolean> {
-    const updated = await prisma.$transaction(async (tx) => {
-      const waResult = await tx.whatsAppConnection.updateMany({
-        where: { tenantId },
-        data: {
-          status: 'DISCONNECTED',
-          accessTokenEncrypted: ''
-        }
-      });
-
-      const oauthResult = await tx.oAuthConnection.updateMany({
-        where: { tenantId, provider: 'WHATSAPP_CLOUD' },
-        data: {
-          status: 'DISCONNECTED',
-          accessTokenEncrypted: '',
-          refreshTokenEncrypted: null,
-          expiresAt: null
-        }
-      });
-
-      return waResult.count > 0 || oauthResult.count > 0;
-    });
-
-    invalidateOAuthCache(tenantId);
-    return updated;
   }
 }
 

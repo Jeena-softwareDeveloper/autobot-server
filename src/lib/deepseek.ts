@@ -21,6 +21,53 @@ export interface DeepSeekJsonRequest<T> extends DeepSeekTextRequest {
   schema?: z.ZodType<T, z.ZodTypeDef, unknown>;
 }
 
+export interface DeepSeekToolDefinition {
+  type: 'function';
+  function: {
+    name: string;
+    description: string;
+    parameters: Record<string, unknown>;
+  };
+}
+
+export interface DeepSeekToolCall {
+  id: string;
+  type: 'function';
+  function: {
+    name: string;
+    arguments: string;
+  };
+}
+
+export type DeepSeekChatMessage =
+  | { role: 'system'; content: string }
+  | { role: 'user'; content: string }
+  | {
+      role: 'assistant';
+      content: string | null;
+      tool_calls?: DeepSeekToolCall[];
+    }
+  | {
+      role: 'tool';
+      tool_call_id: string;
+      content: string;
+    };
+
+export interface DeepSeekToolRequest {
+  messages: DeepSeekChatMessage[];
+  tools?: DeepSeekToolDefinition[];
+  temperature?: number;
+  maxTokens?: number;
+  timeoutMs?: number;
+  tenantId?: string;
+  operation?: string;
+}
+
+export interface DeepSeekToolResponse {
+  content: string | null;
+  toolCalls: DeepSeekToolCall[];
+}
+
 interface DeepSeekUsage {
   prompt_tokens?: number;
   completion_tokens?: number;
@@ -33,6 +80,7 @@ interface DeepSeekCompletionResponse {
   choices?: Array<{
     message?: {
       content?: string | null;
+      tool_calls?: DeepSeekToolCall[];
     };
   }>;
   usage?: DeepSeekUsage;
@@ -209,4 +257,77 @@ export async function askDeepSeekJson<T>(params: DeepSeekJsonRequest<T>): Promis
   }
 
   return parsedJson as T;
+}
+
+export async function askDeepSeekWithTools(
+  params: DeepSeekToolRequest
+): Promise<DeepSeekToolResponse> {
+  const endpoint = buildCompletionsEndpoint();
+  const timeoutMs = params.timeoutMs ?? DEEPSEEK_TIMEOUT_MS;
+  const body: Record<string, unknown> = {
+    model: env.DEEPSEEK_MODEL,
+    temperature: params.temperature ?? 0.25,
+    messages: params.messages
+  };
+
+  if (params.tools && params.tools.length > 0) {
+    body['tools'] = params.tools;
+    body['tool_choice'] = 'auto';
+  }
+
+  if (params.maxTokens !== undefined) {
+    body['max_tokens'] = params.maxTokens;
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${env.DEEPSEEK_API_KEY}`
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+  } catch (error) {
+    throw AppError.badGateway(
+      `DeepSeek tool request failed: ${error instanceof Error ? error.message : 'Unknown error'}`,
+      'DEEPSEEK_UNREACHABLE'
+    );
+  }
+
+  const rawText = await response.text();
+  if (!response.ok) {
+    throw AppError.badGateway(
+      `DeepSeek HTTP ${response.status}: ${rawText.slice(0, 200)}`,
+      'DEEPSEEK_HTTP_ERROR'
+    );
+  }
+
+  let payload: DeepSeekCompletionResponse;
+  try {
+    payload = JSON.parse(rawText) as DeepSeekCompletionResponse;
+  } catch {
+    throw AppError.badGateway('DeepSeek returned malformed API payload', 'DEEPSEEK_INVALID_PAYLOAD');
+  }
+
+  logger.info(
+    {
+      tenantId: params.tenantId ?? null,
+      model: payload.model ?? env.DEEPSEEK_MODEL,
+      operation: params.operation ?? 'chat_tool_completion',
+      promptTokens: payload.usage?.prompt_tokens ?? 0,
+      completionTokens: payload.usage?.completion_tokens ?? 0,
+      totalTokens: payload.usage?.total_tokens ?? 0
+    },
+    'DeepSeek tool token usage'
+  );
+
+  const msg = payload.choices?.[0]?.message;
+  return {
+    content: msg?.content?.trim() ?? null,
+    toolCalls: msg?.tool_calls ?? []
+  };
 }

@@ -1,0 +1,9 @@
+"use strict";var a=Object.defineProperty;var d=Object.getOwnPropertyDescriptor;var l=Object.getOwnPropertyNames;var u=Object.prototype.hasOwnProperty;var g=(e,o)=>{for(var i in o)a(e,i,{get:o[i],enumerable:!0})},h=(e,o,i,n)=>{if(o&&typeof o=="object"||typeof o=="function")for(let t of l(o))!u.call(e,t)&&t!==i&&a(e,t,{get:()=>o[t],enumerable:!(n=d(o,t))||n.enumerable});return e};var w=e=>h(a({},"__esModule",{value:!0}),e);var v={};g(v,{formspark:()=>k});module.exports=w(v);var s=require("./_apRuntimeShim.cjs"),c=require("./_apRuntimeShim.cjs");var r=require("./_apRuntimeShim.cjs"),m=require("./_apRuntimeShim.cjs"),b="**Live URL:**\n```text\n{{webhookUrl}}\n```\ngenerate sample data & triggers published flow.\n\n",f=`
+To set up the trigger for new form submissions, follow these steps:
+
+1. Go to the "Dashboard" section.
+2. Select the form where you want the trigger to occur.
+3. Click on the "Settings" section.
+4. Find the "Webhook URL" field and paste above URL there.  
+6. Click on "Save".
+`,p=(0,r.createTrigger)({name:"new-submission",displayName:"New Submission",auth:r.PieceAuth.None(),description:"Triggers when form receives a new submission.",aiMetadata:{description:"Fires when a Formspark form receives a new submission, delivered via webhook. The event represents one completed form submission and carries the submitted field values as its payload."},props:{liveMarkdown:r.Property.MarkDown({value:b,variant:m.MarkdownVariant.BORDERLESS}),md:r.Property.MarkDown({value:f})},type:r.TriggerStrategy.WEBHOOK,sampleData:void 0,async onEnable(e){},async onDisable(e){},async run(e){return[e.payload.body]}});var k=(0,s.createPiece)({displayName:"Formspark",auth:s.PieceAuth.None(),categories:[c.PieceCategory.FORMS_AND_SURVEYS],minimumSupportedRelease:"0.36.1",logoUrl:"https://cdn.activepieces.com/pieces/formspark.png",authors:["kishanprmr"],actions:[],triggers:[p]});0&&(module.exports={formspark});

@@ -36,6 +36,11 @@ import {
 } from '../modules/recovery/recovery.worker.js';
 import { processKnowledgeIngestJobs } from './knowledge.worker.js';
 import { processOtpDispatchJobs } from './otp.worker.js';
+import {
+  AUTOMATION_QUEUE_NAMES,
+  processAutomationPollSweepJobs,
+  scheduleAutomationPollingSweep
+} from '../modules/engine/automationEngine.js';
 
 async function registerWorkerPool<T>(
   queueName: string,
@@ -57,7 +62,8 @@ export async function registerWorkers(): Promise<void> {
     BILLING_QUEUE_NAMES.DISPATCH_INVOICE,
     RECOVERY_QUEUE_NAMES.DAILY_SWEEP,
     RECOVERY_QUEUE_NAMES.SEND_PAYMENT_LINK,
-    RECOVERY_QUEUE_NAMES.SEND_RECEIPT
+    RECOVERY_QUEUE_NAMES.SEND_RECEIPT,
+    AUTOMATION_QUEUE_NAMES.POLL_SWEEP
   ];
 
   for (const queueName of stageQueues) {
@@ -124,10 +130,17 @@ export async function registerWorkers(): Promise<void> {
       1,
       { batchSize: 1, pollingIntervalSeconds: 2 },
       processSendReceiptJobs
+    ),
+    registerWorkerPool<Record<string, unknown>>(
+      AUTOMATION_QUEUE_NAMES.POLL_SWEEP,
+      1,
+      { batchSize: 1, pollingIntervalSeconds: 5 },
+      processAutomationPollSweepJobs
     )
   ]);
 
   await boss.schedule(RECOVERY_QUEUE_NAMES.DAILY_SWEEP, '30 4 * * *', {}, { tz: 'UTC' });
+  await scheduleAutomationPollingSweep();
 
   logger.info('Registered pg-boss background workers and daily recovery schedule');
 }

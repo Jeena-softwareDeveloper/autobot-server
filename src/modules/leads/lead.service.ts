@@ -10,7 +10,10 @@ import {
   normalizeCursorPagination
 } from '../../utils/cursorPagination.js';
 import { consumeQuota } from '../admin/quota.service.js';
-import { whatsappRepository } from '../whatsapp/whatsapp.repository.js';
+import {
+  extractWhatsAppClientCredentials,
+  universalIntegrations
+} from '../engine/universalIntegrations.js';
 import { leadRepository } from './lead.repository.js';
 import {
   metaWebhookPayloadSchema,
@@ -314,12 +317,11 @@ export class LeadService {
     tenantId: string,
     input: OutreachInput
   ): Promise<{ jobId: string | null; queuedCount: number }> {
-    const waConnection = await whatsappRepository.findConnectedWithSecretByTenantId(tenantId);
-    const oauthWa = waConnection
-      ? null
-      : await leadRepository.findConnectedOAuth(tenantId, 'WHATSAPP_CLOUD');
+    const waCreds = extractWhatsAppClientCredentials(
+      await universalIntegrations.getTenantCredentials(tenantId, 'whatsapp')
+    );
 
-    if (!waConnection && (!oauthWa || oauthWa.status !== 'CONNECTED' || !oauthWa.accessTokenEncrypted)) {
+    if (!waCreds) {
       throw AppError.badRequest(
         'Connected WhatsApp Business integration is required for outreach',
         'WHATSAPP_NOT_CONNECTED'

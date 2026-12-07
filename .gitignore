@@ -1,6 +1,7 @@
 node_modules/
 dist/
 storage/
+_opensource_repos/
 .env
 .env.*
 !.env.example

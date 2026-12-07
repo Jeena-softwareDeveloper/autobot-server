@@ -1,14 +1,14 @@
 import { env } from '../../config/env.js';
 import { logger } from '../../config/logger.js';
-import { requestJson } from '../../integrations/httpClient.js';
 import { parseMetaErrorMessage } from '../../integrations/metaError.js';
+import { sendTextMessage } from '../../integrations/whatsappClient.js';
 import { AppError } from '../../utils/appError.js';
 import {
-  decryptSecret,
   encryptSecret,
   signState,
   verifyState
 } from '../../utils/crypto.js';
+import { universalIntegrations } from '../engine/universalIntegrations.js';
 import { whatsappRepository } from './whatsapp.repository.js';
 import type { WhatsAppCallbackQuery } from './whatsapp.validation.js';
 
@@ -302,6 +302,16 @@ export class WhatsAppService {
         accessTokenEncrypted
       });
 
+      await universalIntegrations.syncWhatsAppVaultConnection({
+        tenantId: state.tenantId,
+        connectedByProfileId: state.profileId,
+        wabaId,
+        phoneNumberId: primaryPhone.id,
+        displayPhoneNumber: primaryPhone.display_phone_number,
+        verifiedName: primaryPhone.verified_name ?? null,
+        accessTokenEncrypted
+      });
+
       const deepLinkUrl = `${env.APP_DEEP_LINK_SCHEME}://oauth/whatsapp?status=connected&phone=${encodeURIComponent(primaryPhone.display_phone_number)}`;
       return {
         deepLinkUrl,
@@ -380,11 +390,14 @@ export class WhatsAppService {
   }
 
   async disconnect(tenantId: string): Promise<{ disconnected: true }> {
-    const disconnected = await whatsappRepository.disconnectByTenantId(tenantId);
-    if (!disconnected) {
-      throw AppError.notFound('WhatsApp connection not found', 'WHATSAPP_NOT_CONNECTED');
+    try {
+      return await universalIntegrations.disconnectApp(tenantId, 'whatsapp');
+    } catch (err) {
+      if (err instanceof AppError && err.code === 'INTEGRATION_NOT_FOUND') {
+        throw AppError.notFound('WhatsApp connection not found', 'WHATSAPP_NOT_CONNECTED');
+      }
+      throw err;
     }
-    return { disconnected: true };
   }
 
   async sendWhatsAppMessage(
@@ -392,41 +405,24 @@ export class WhatsAppService {
     to: string,
     payload: WhatsAppMessagePayload
   ): Promise<{ externalMessageId: string }> {
-    const conn = await whatsappRepository.findConnectedWithSecretByTenantId(tenantId);
-    if (!conn || !conn.accessTokenEncrypted) {
+    const creds = await universalIntegrations.getTenantCredentials(tenantId, 'whatsapp');
+    const phoneNumberId =
+      (typeof creds?.metadata['phoneNumberId'] === 'string' && creds.metadata['phoneNumberId']) ||
+      creds?.externalAccountId ||
+      null;
+
+    if (!creds?.accessToken || !phoneNumberId) {
       throw AppError.badRequest(
         'WhatsApp Business is not connected for this workspace',
         'WHATSAPP_NOT_CONNECTED'
       );
     }
 
-    const accessToken = decryptSecret(conn.accessTokenEncrypted);
-    const recipientDigits = to.replace(/^\+/, '');
-    const endpoint = `https://graph.facebook.com/v21.0/${encodeURIComponent(conn.phoneNumberId)}/messages`;
-
-    const response = await requestJson<{ messages?: Array<{ id?: string }> }>(endpoint, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${accessToken}`
-      },
-      body: {
-        messaging_product: 'whatsapp',
-        recipient_type: 'individual',
-        to: recipientDigits,
-        ...payload
-      },
-      timeoutMs: 15000
-    });
-
-    const externalMessageId = response.messages?.[0]?.id;
-    if (!externalMessageId) {
-      throw AppError.badGateway(
-        'WhatsApp Cloud API response missing message id',
-        'WHATSAPP_SEND_FAILED'
-      );
-    }
-
-    return { externalMessageId };
+    return sendTextMessage(
+      { phoneNumberId, accessToken: creds.accessToken },
+      to,
+      payload.text.body
+    );
   }
 }
 

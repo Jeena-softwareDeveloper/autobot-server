@@ -15,6 +15,7 @@ export interface GenerateOutreachMessageParams {
   companyName?: string | null;
   city?: string | null;
   knowledgeContext: string[];
+  playbooks?: string[];
 }
 
 export interface GenerateCloserReplyParams {
@@ -23,6 +24,7 @@ export interface GenerateCloserReplyParams {
   aiSystemTone: string;
   knowledgeContext: string[];
   activeSkills?: string[];
+  playbooks?: string[];
   conversationHistory: Array<{
     senderType: string;
     content: string;
@@ -131,7 +133,8 @@ export async function generateOutreachMessage(
       notes: params.leadNotes ?? null,
       source: params.leadSource ?? null
     },
-    businessContext: contextSection
+    businessContext: contextSection,
+    salesPlaybooks: params.playbooks ?? []
   });
 
   return askDeepSeekJson({
@@ -152,6 +155,7 @@ export async function generateCloserReply(
     `Adopt conversational tone: ${params.aiSystemTone} (natural Tamil, English, or bilingual Tamil/English as appropriate).`,
     'Never describe yourself as a generic AI language model; respond warmly and concisely like a trusted business teammate.',
     'Follow every rule and pricing guideline listed in activeSkills strictly.',
+    'Apply conversion, objection-handling, and follow-up tactics from salesPlaybooks when relevant.',
     'Answer customer queries accurately using only the provided activeSkills, knowledgeContext, and conversation history.',
     'Mark isHotLead=true if the customer asks for pricing, quotes, booking, bulk orders, callbacks, payment links, or expresses clear purchase intent.',
     'Respond strictly as valid JSON with keys: {"replyText": string, "isHotLead": boolean, "leadSummary": string, "confidenceScore": number (0..1)}.'
@@ -159,6 +163,7 @@ export async function generateCloserReply(
 
   const userPrompt = JSON.stringify({
     activeSkills: params.activeSkills ?? [],
+    salesPlaybooks: params.playbooks ?? [],
     knowledgeContext: params.knowledgeContext,
     conversationHistory: params.conversationHistory,
     latestCustomerMessage: params.latestCustomerMessage

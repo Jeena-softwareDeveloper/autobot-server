@@ -1,4 +1,4 @@
-import { type LeadStatus, type OAuthProvider, OAuthStatus } from '@prisma/client';
+import { type LeadStatus, OAuthStatus } from '@prisma/client';
 import { prisma } from '../../config/prisma.js';
 import { getIstDateWindow } from '../recovery/recovery.repository.js';
 import type { CreateLeadInput, UpdateLeadInput } from './lead.validation.js';
@@ -597,17 +597,6 @@ export class LeadRepository {
       source: updated.source,
       assignedProfile: updated.assignedTo
     };
-  }
-
-  async findConnectedOAuth(tenantId: string, provider: OAuthProvider) {
-    return prisma.oAuthConnection.findUnique({
-      where: {
-        tenantId_provider: {
-          tenantId,
-          provider
-        }
-      }
-    });
   }
 
   async findMetaOAuthByExternalAccountId(externalAccountId: string) {

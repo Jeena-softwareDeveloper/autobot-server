@@ -1,0 +1,1545 @@
+import { OAuthProvider, OAuthStatus, type Prisma } from '@prisma/client';
+import {
+  invalidateOAuthCache,
+  oauthCacheKey,
+  oauthConnectionCache,
+  type CachedOAuthSummary
+} from '../../config/cache.js';
+import { env } from '../../config/env.js';
+import { logger } from '../../config/logger.js';
+import { pgPool, prisma } from '../../config/prisma.js';
+import { parseMetaErrorMessage } from '../../integrations/metaError.js';
+import { AppError } from '../../utils/appError.js';
+import {
+  decryptSecret,
+  encryptSecret,
+  signState,
+  verifyState
+} from '../../utils/crypto.js';
+import {
+  buildCompiledPieceContext,
+  getCompiledPieceMeta,
+  loadCompiledCatalogIndex,
+  loadCompiledPieceModule,
+  mapActivepiecesCategory,
+  type CompiledCatalogPiece
+} from './compiledPieceLoader.js';
+import {
+  ALL_ENGINE_PIECES,
+  getEnginePiece,
+  type DecryptedPieceCredentials,
+  type EnginePieceDefinition
+} from './pieces/index.js';
+
+interface GenericOAuthStatePayload extends Record<string, unknown> {
+  tenantId: string;
+  profileId: string;
+  appKey: string;
+  legacyProvider?: OAuthProvider;
+}
+
+const META_FAMILY_KEYS = new Set([
+  'meta_ads',
+  'facebook_pages',
+  'facebook_leads',
+  'instagram_business',
+  'whatsapp'
+]);
+
+const GOOGLE_FAMILY_KEYS = new Set(['gmail', 'google_sheets', 'google_drive']);
+
+let ensureTablesPromise: Promise<void> | null = null;
+
+export async function ensureEngineTablesOnce(): Promise<void> {
+  if (!ensureTablesPromise) {
+    ensureTablesPromise = (async () => {
+      await pgPool.query(`
+        CREATE TABLE IF NOT EXISTS "IntegrationProvider" (
+          "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+          "appKey" TEXT NOT NULL,
+          "displayName" TEXT NOT NULL,
+          "authType" TEXT NOT NULL,
+          "clientId" TEXT,
+          "clientSecretEncrypted" TEXT,
+          "isEnabled" BOOLEAN NOT NULL DEFAULT true,
+          "configJson" JSONB,
+          "updatedByProfileId" UUID,
+          "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          CONSTRAINT "IntegrationProvider_pkey" PRIMARY KEY ("id")
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS "IntegrationProvider_appKey_key" ON "IntegrationProvider"("appKey");
+
+        CREATE TABLE IF NOT EXISTS "TenantIntegration" (
+          "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+          "tenantId" UUID NOT NULL,
+          "connectedByProfileId" UUID NOT NULL,
+          "appKey" TEXT NOT NULL,
+          "externalAccountId" TEXT,
+          "accountLabel" TEXT,
+          "accessTokenEncrypted" TEXT,
+          "refreshTokenEncrypted" TEXT,
+          "apiKeyEncrypted" TEXT,
+          "metadataJson" JSONB,
+          "status" "OAuthStatus" NOT NULL DEFAULT 'CONNECTED',
+          "expiresAt" TIMESTAMP(3),
+          "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          CONSTRAINT "TenantIntegration_pkey" PRIMARY KEY ("id"),
+          CONSTRAINT "TenantIntegration_tenantId_fkey" FOREIGN KEY ("tenantId") REFERENCES "Tenant"("id") ON DELETE CASCADE ON UPDATE CASCADE
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS "TenantIntegration_tenantId_appKey_key" ON "TenantIntegration"("tenantId", "appKey");
+        CREATE INDEX IF NOT EXISTS "TenantIntegration_tenantId_status_idx" ON "TenantIntegration"("tenantId", "status");
+
+        CREATE TABLE IF NOT EXISTS "PendingAgentAction" (
+          "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+          "tenantId" UUID NOT NULL,
+          "profileId" UUID NOT NULL,
+          "appKey" TEXT NOT NULL,
+          "actionKey" TEXT NOT NULL,
+          "previewType" TEXT NOT NULL,
+          "payloadJson" JSONB NOT NULL,
+          "status" TEXT NOT NULL DEFAULT 'PENDING',
+          "resultJson" JSONB,
+          "resolvedAt" TIMESTAMP(3),
+          "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          CONSTRAINT "PendingAgentAction_pkey" PRIMARY KEY ("id"),
+          CONSTRAINT "PendingAgentAction_tenantId_fkey" FOREIGN KEY ("tenantId") REFERENCES "Tenant"("id") ON DELETE CASCADE ON UPDATE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS "PendingAgentAction_tenantId_status_createdAt_idx" ON "PendingAgentAction"("tenantId", "status", "createdAt" DESC);
+
+        CREATE TABLE IF NOT EXISTS "AutomationRule" (
+          "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+          "tenantId" UUID NOT NULL,
+          "name" TEXT NOT NULL,
+          "triggerAppKey" TEXT NOT NULL,
+          "triggerKey" TEXT NOT NULL,
+          "triggerConfig" JSONB NOT NULL DEFAULT '{}'::jsonb,
+          "triggerStateJson" JSONB NOT NULL DEFAULT '{}'::jsonb,
+          "actionAppKey" TEXT NOT NULL,
+          "actionKey" TEXT NOT NULL,
+          "actionConfig" JSONB NOT NULL DEFAULT '{}'::jsonb,
+          "isActive" BOOLEAN NOT NULL DEFAULT true,
+          "lastPolledAt" TIMESTAMP(3),
+          "lastTriggeredAt" TIMESTAMP(3),
+          "lastError" TEXT,
+          "runCount" INTEGER NOT NULL DEFAULT 0,
+          "webhookSecret" TEXT NOT NULL,
+          "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          CONSTRAINT "AutomationRule_pkey" PRIMARY KEY ("id"),
+          CONSTRAINT "AutomationRule_tenantId_fkey" FOREIGN KEY ("tenantId") REFERENCES "Tenant"("id") ON DELETE CASCADE ON UPDATE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS "AutomationRule_tenantId_isActive_createdAt_idx" ON "AutomationRule"("tenantId", "isActive", "createdAt" DESC);
+        CREATE INDEX IF NOT EXISTS "AutomationRule_isActive_lastPolledAt_idx" ON "AutomationRule"("isActive", "lastPolledAt");
+
+        CREATE TABLE IF NOT EXISTS "TenantMcpServer" (
+          "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+          "tenantId" UUID NOT NULL,
+          "name" TEXT NOT NULL,
+          "transportType" TEXT NOT NULL,
+          "url" TEXT,
+          "command" TEXT,
+          "argsJson" JSONB NOT NULL DEFAULT '[]'::jsonb,
+          "headersEncrypted" TEXT,
+          "isEnabled" BOOLEAN NOT NULL DEFAULT true,
+          "lastToolsJson" JSONB NOT NULL DEFAULT '[]'::jsonb,
+          "lastSyncedAt" TIMESTAMP(3),
+          "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          CONSTRAINT "TenantMcpServer_pkey" PRIMARY KEY ("id"),
+          CONSTRAINT "TenantMcpServer_tenantId_fkey" FOREIGN KEY ("tenantId") REFERENCES "Tenant"("id") ON DELETE CASCADE ON UPDATE CASCADE
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS "TenantMcpServer_tenantId_name_key" ON "TenantMcpServer"("tenantId", "name");
+        CREATE INDEX IF NOT EXISTS "TenantMcpServer_tenantId_isEnabled_idx" ON "TenantMcpServer"("tenantId", "isEnabled");
+      `);
+    })().catch((err) => {
+      ensureTablesPromise = null;
+      throw err;
+    });
+  }
+  return ensureTablesPromise;
+}
+
+function buildGenericCallbackUri(appKey: string): string {
+  if (appKey === 'meta_ads' && env.META_REDIRECT_URI) {
+    return env.META_REDIRECT_URI;
+  }
+  if (appKey === 'whatsapp' && env.META_WA_REDIRECT_URI) {
+    return env.META_WA_REDIRECT_URI;
+  }
+  const base = env.SERVER_PUBLIC_BASE_URL.replace(/\/+$/, '');
+  return `${base}/api/v1/integrations/${encodeURIComponent(appKey)}/callback`;
+}
+
+function resolveEnvPlatformFallback(appKey: string): {
+  clientId: string | null;
+  clientSecret: string | null;
+} {
+  if (META_FAMILY_KEYS.has(appKey)) {
+    return {
+      clientId: env.META_APP_ID ?? null,
+      clientSecret: env.META_APP_SECRET ?? null
+    };
+  }
+  if (GOOGLE_FAMILY_KEYS.has(appKey)) {
+    return {
+      clientId: env.GOOGLE_CLIENT_ID ?? null,
+      clientSecret: null
+    };
+  }
+  return { clientId: null, clientSecret: null };
+}
+
+export type ResolvedCatalogPiece =
+  | { kind: 'curated'; appKey: string; piece: EnginePieceDefinition }
+  | { kind: 'compiled'; appKey: string; meta: CompiledCatalogPiece };
+
+function normalizeUnifiedPieceMetadata(entry: ResolvedCatalogPiece) {
+  if (entry.kind === 'curated') {
+    const p = entry.piece;
+    const compiledTwin = getCompiledPieceMeta(p.appKey);
+    return {
+      appKey: p.appKey,
+      displayName: p.displayName,
+      description: p.description,
+      category: p.category,
+      authType: p.authType as string,
+      authUrl: p.authUrl ?? null,
+      tokenUrl: p.tokenUrl ?? null,
+      scopes: p.scopes ?? [],
+      extraAuthParams: p.extraAuthParams,
+      credentialFields: p.credentialFields ?? [],
+      actions: p.actions.map((a) => ({
+        key: a.key,
+        name: a.name,
+        description: a.description,
+        requiresApproval: Boolean(a.requiresApproval)
+      })),
+      triggers: (compiledTwin?.triggers ?? []).map((t) => ({
+        key: t.key,
+        name: t.name,
+        description: t.description,
+        type: t.type
+      }))
+    };
+  }
+  const m = entry.meta;
+  return {
+    appKey: m.appKey,
+    displayName: m.displayName,
+    description: m.description,
+    category: mapActivepiecesCategory(m.categories),
+    authType: m.auth.authType,
+    authUrl: m.auth.authUrl ?? null,
+    tokenUrl: m.auth.tokenUrl ?? null,
+    scopes: m.auth.scopes ?? [],
+    extraAuthParams: m.auth.extraAuthParams,
+    credentialFields: m.auth.credentialFields ?? [],
+    actions: m.actions.map((a) => ({
+      key: a.key,
+      name: a.name,
+      description: a.description,
+      requiresApproval: false
+    })),
+    triggers: m.triggers.map((t) => ({
+      key: t.key,
+      name: t.name,
+      description: t.description,
+      type: t.type
+    }))
+  };
+}
+
+export class UniversalIntegrationsService {
+  resolvePiece(rawAppKey: string): ResolvedCatalogPiece | null {
+    const curated =
+      getEnginePiece(rawAppKey) ??
+      getEnginePiece(rawAppKey.trim().toLowerCase().replace(/-/g, '_'));
+    if (curated) {
+      return { kind: 'curated', appKey: curated.appKey, piece: curated };
+    }
+    const compiled = getCompiledPieceMeta(rawAppKey);
+    if (compiled) {
+      return { kind: 'compiled', appKey: compiled.appKey, meta: compiled };
+    }
+    return null;
+  }
+
+  private getAllMergedPieces(): ResolvedCatalogPiece[] {
+    const merged: ResolvedCatalogPiece[] = ALL_ENGINE_PIECES.map((piece) => ({
+      kind: 'curated',
+      appKey: piece.appKey,
+      piece
+    }));
+    const seenCanonical = new Set(
+      ALL_ENGINE_PIECES.map((p) => p.appKey.toLowerCase().replace(/-/g, '_'))
+    );
+    const compiledIndex = loadCompiledCatalogIndex();
+    for (const meta of compiledIndex.pieces) {
+      const canonical = meta.canonicalKey.toLowerCase();
+      if (seenCanonical.has(canonical)) {
+        continue;
+      }
+      seenCanonical.add(canonical);
+      merged.push({ kind: 'compiled', appKey: meta.appKey, meta });
+    }
+    return merged;
+  }
+
+  private async resolvePlatformCredentials(appKey: string): Promise<{
+    clientId: string | null;
+    clientSecret: string | null;
+    isEnabled: boolean;
+    configJson: Record<string, unknown>;
+  }> {
+    await ensureEngineTablesOnce();
+    const row = await prisma.integrationProvider.findUnique({
+      where: { appKey }
+    });
+
+    const fallback = resolveEnvPlatformFallback(appKey);
+    const clientId = row?.clientId?.trim() || fallback.clientId;
+    const clientSecret =
+      row?.clientSecretEncrypted && row.clientSecretEncrypted.trim().length > 0
+        ? decryptSecret(row.clientSecretEncrypted)
+        : fallback.clientSecret;
+
+    const configJson =
+      row?.configJson && typeof row.configJson === 'object' && !Array.isArray(row.configJson)
+        ? (row.configJson as Record<string, unknown>)
+        : {};
+
+    return {
+      clientId,
+      clientSecret,
+      isEnabled: row ? row.isEnabled : true,
+      configJson
+    };
+  }
+
+  async listAdminProviders() {
+    await ensureEngineTablesOnce();
+    const rows = await prisma.integrationProvider.findMany();
+    const byKey = new Map(rows.map((r) => [r.appKey, r]));
+
+    return this.getAllMergedPieces().map((resolved) => {
+      const meta = normalizeUnifiedPieceMetadata(resolved);
+      const row = byKey.get(meta.appKey);
+      const fallback = resolveEnvPlatformFallback(meta.appKey);
+      const effectiveClientId = row?.clientId?.trim() || fallback.clientId;
+      const hasClientSecret = Boolean(
+        (row?.clientSecretEncrypted && row.clientSecretEncrypted.trim().length > 0) ||
+          fallback.clientSecret
+      );
+
+      return {
+        appKey: meta.appKey,
+        displayName: row?.displayName ?? meta.displayName,
+        description: meta.description,
+        category: meta.category,
+        authType: meta.authType,
+        isEnabled: row ? row.isEnabled : true,
+        clientId: effectiveClientId,
+        hasClientSecret,
+        scopes: meta.scopes,
+        callbackUrl: meta.authType === 'OAUTH2' ? buildGenericCallbackUri(meta.appKey) : null,
+        actionCount: meta.actions.length,
+        triggerCount: meta.triggers.length,
+        updatedAt: row?.updatedAt ?? null
+      };
+    });
+  }
+
+  async upsertAdminProvider(
+    adminProfileId: string,
+    appKey: string,
+    input: {
+      clientId?: string | null;
+      clientSecret?: string | null;
+      isEnabled?: boolean;
+      configJson?: Record<string, unknown>;
+    }
+  ) {
+    const resolved = this.resolvePiece(appKey);
+    if (!resolved) {
+      throw AppError.notFound(`Unknown integration appKey: ${appKey}`, 'UNKNOWN_INTEGRATION');
+    }
+    const piece = normalizeUnifiedPieceMetadata(resolved);
+
+    await ensureEngineTablesOnce();
+    const existing = await prisma.integrationProvider.findUnique({
+      where: { appKey: piece.appKey }
+    });
+
+    const nextSecretEncrypted =
+      input.clientSecret === undefined
+        ? existing?.clientSecretEncrypted ?? null
+        : input.clientSecret && input.clientSecret.trim().length > 0
+          ? encryptSecret(input.clientSecret.trim())
+          : null;
+
+    const updated = await prisma.integrationProvider.upsert({
+      where: { appKey: piece.appKey },
+      update: {
+        displayName: piece.displayName,
+        authType: piece.authType,
+        ...(input.clientId !== undefined ? { clientId: input.clientId } : {}),
+        ...(input.clientSecret !== undefined
+          ? { clientSecretEncrypted: nextSecretEncrypted }
+          : {}),
+        ...(input.isEnabled !== undefined ? { isEnabled: input.isEnabled } : {}),
+        ...(input.configJson !== undefined
+          ? { configJson: input.configJson as Prisma.InputJsonValue }
+          : {}),
+        updatedByProfileId: adminProfileId
+      },
+      create: {
+        appKey: piece.appKey,
+        displayName: piece.displayName,
+        authType: piece.authType,
+        clientId: input.clientId ?? null,
+        clientSecretEncrypted: nextSecretEncrypted,
+        isEnabled: input.isEnabled ?? true,
+        configJson: (input.configJson ?? {}) as Prisma.InputJsonValue,
+        updatedByProfileId: adminProfileId
+      }
+    });
+
+    return {
+      appKey: updated.appKey,
+      displayName: updated.displayName,
+      authType: updated.authType,
+      isEnabled: updated.isEnabled,
+      clientId: updated.clientId,
+      hasClientSecret: Boolean(updated.clientSecretEncrypted),
+      updatedAt: updated.updatedAt
+    };
+  }
+
+  async syncLegacyOAuthVault(tenantId?: string): Promise<number> {
+    await ensureEngineTablesOnce();
+
+    const scopeWhere = tenantId ? { tenantId } : {};
+    const [legacyOAuthRows, legacyWaRows, existingVaultRows] = await Promise.all([
+      prisma.oAuthConnection.findMany({
+        where: { ...scopeWhere, status: OAuthStatus.CONNECTED }
+      }),
+      prisma.whatsAppConnection.findMany({
+        where: { ...scopeWhere, status: OAuthStatus.CONNECTED },
+        include: {
+          tenant: {
+            select: { ownerProfileId: true }
+          }
+        }
+      }),
+      prisma.tenantIntegration.findMany({
+        where: {
+          ...scopeWhere,
+          appKey: {
+            in: ['meta_ads', 'facebook_pages', 'instagram_business', 'whatsapp']
+          }
+        },
+        select: {
+          tenantId: true,
+          appKey: true,
+          status: true,
+          updatedAt: true
+        }
+      })
+    ]);
+
+    const existingMap = new Map(
+      existingVaultRows.map((row) => [`${row.tenantId}:${row.appKey}`, row])
+    );
+
+    const shouldSync = (rowTenantId: string, appKey: string, sourceUpdatedAt: Date): boolean => {
+      const existing = existingMap.get(`${rowTenantId}:${appKey}`);
+      if (!existing || existing.status !== OAuthStatus.CONNECTED) {
+        return true;
+      }
+      return sourceUpdatedAt.getTime() > existing.updatedAt.getTime();
+    };
+
+    let migratedCount = 0;
+
+    for (const row of legacyOAuthRows) {
+      if (!row.accessTokenEncrypted) {
+        continue;
+      }
+
+      const meta =
+        row.metadataJson && typeof row.metadataJson === 'object' && !Array.isArray(row.metadataJson)
+          ? (row.metadataJson as Record<string, unknown>)
+          : {};
+
+      if (row.provider === OAuthProvider.META_ADS) {
+        if (shouldSync(row.tenantId, 'meta_ads', row.updatedAt)) {
+          const accountLabel =
+            (typeof meta['adAccountName'] === 'string' && meta['adAccountName']) ||
+            (typeof meta['accountName'] === 'string' && meta['accountName']) ||
+            'Meta Ads';
+
+          await prisma.tenantIntegration.upsert({
+            where: {
+              tenantId_appKey: {
+                tenantId: row.tenantId,
+                appKey: 'meta_ads'
+              }
+            },
+            update: {
+              connectedByProfileId: row.connectedByProfileId,
+              externalAccountId: row.externalAccountId,
+              accountLabel,
+              accessTokenEncrypted: row.accessTokenEncrypted,
+              refreshTokenEncrypted: row.refreshTokenEncrypted,
+              metadataJson: meta as Prisma.InputJsonValue,
+              status: OAuthStatus.CONNECTED,
+              expiresAt: row.expiresAt
+            },
+            create: {
+              tenantId: row.tenantId,
+              connectedByProfileId: row.connectedByProfileId,
+              appKey: 'meta_ads',
+              externalAccountId: row.externalAccountId,
+              accountLabel,
+              accessTokenEncrypted: row.accessTokenEncrypted,
+              refreshTokenEncrypted: row.refreshTokenEncrypted,
+              metadataJson: meta as Prisma.InputJsonValue,
+              status: OAuthStatus.CONNECTED,
+              expiresAt: row.expiresAt
+            }
+          });
+          migratedCount += 1;
+        }
+
+        const pageId = typeof meta['pageId'] === 'string' ? meta['pageId'] : null;
+        if (pageId && shouldSync(row.tenantId, 'facebook_pages', row.updatedAt)) {
+          const pageLabel =
+            (typeof meta['pageName'] === 'string' && meta['pageName']) || 'Facebook Page';
+          await prisma.tenantIntegration.upsert({
+            where: {
+              tenantId_appKey: {
+                tenantId: row.tenantId,
+                appKey: 'facebook_pages'
+              }
+            },
+            update: {
+              connectedByProfileId: row.connectedByProfileId,
+              externalAccountId: pageId,
+              accountLabel: pageLabel,
+              accessTokenEncrypted: row.accessTokenEncrypted,
+              metadataJson: meta as Prisma.InputJsonValue,
+              status: OAuthStatus.CONNECTED,
+              expiresAt: row.expiresAt
+            },
+            create: {
+              tenantId: row.tenantId,
+              connectedByProfileId: row.connectedByProfileId,
+              appKey: 'facebook_pages',
+              externalAccountId: pageId,
+              accountLabel: pageLabel,
+              accessTokenEncrypted: row.accessTokenEncrypted,
+              metadataJson: meta as Prisma.InputJsonValue,
+              status: OAuthStatus.CONNECTED,
+              expiresAt: row.expiresAt
+            }
+          });
+          migratedCount += 1;
+        }
+
+        const igId =
+          (typeof meta['instagramAccountId'] === 'string' && meta['instagramAccountId']) ||
+          (typeof meta['igUserId'] === 'string' && meta['igUserId']) ||
+          null;
+        if (igId && shouldSync(row.tenantId, 'instagram_business', row.updatedAt)) {
+          await prisma.tenantIntegration.upsert({
+            where: {
+              tenantId_appKey: {
+                tenantId: row.tenantId,
+                appKey: 'instagram_business'
+              }
+            },
+            update: {
+              connectedByProfileId: row.connectedByProfileId,
+              externalAccountId: igId,
+              accountLabel: 'Instagram Business',
+              accessTokenEncrypted: row.accessTokenEncrypted,
+              metadataJson: meta as Prisma.InputJsonValue,
+              status: OAuthStatus.CONNECTED,
+              expiresAt: row.expiresAt
+            },
+            create: {
+              tenantId: row.tenantId,
+              connectedByProfileId: row.connectedByProfileId,
+              appKey: 'instagram_business',
+              externalAccountId: igId,
+              accountLabel: 'Instagram Business',
+              accessTokenEncrypted: row.accessTokenEncrypted,
+              metadataJson: meta as Prisma.InputJsonValue,
+              status: OAuthStatus.CONNECTED,
+              expiresAt: row.expiresAt
+            }
+          });
+          migratedCount += 1;
+        }
+      } else if (
+        row.provider === OAuthProvider.WHATSAPP_CLOUD &&
+        shouldSync(row.tenantId, 'whatsapp', row.updatedAt)
+      ) {
+        await prisma.tenantIntegration.upsert({
+          where: {
+            tenantId_appKey: {
+              tenantId: row.tenantId,
+              appKey: 'whatsapp'
+            }
+          },
+          update: {
+            connectedByProfileId: row.connectedByProfileId,
+            externalAccountId: row.externalAccountId,
+            accountLabel:
+              (typeof meta['accountName'] === 'string' && meta['accountName']) ||
+              'WhatsApp Business',
+            accessTokenEncrypted: row.accessTokenEncrypted,
+            refreshTokenEncrypted: row.refreshTokenEncrypted,
+            metadataJson: meta as Prisma.InputJsonValue,
+            status: OAuthStatus.CONNECTED,
+            expiresAt: row.expiresAt
+          },
+          create: {
+            tenantId: row.tenantId,
+            connectedByProfileId: row.connectedByProfileId,
+            appKey: 'whatsapp',
+            externalAccountId: row.externalAccountId,
+            accountLabel:
+              (typeof meta['accountName'] === 'string' && meta['accountName']) ||
+              'WhatsApp Business',
+            accessTokenEncrypted: row.accessTokenEncrypted,
+            refreshTokenEncrypted: row.refreshTokenEncrypted,
+            metadataJson: meta as Prisma.InputJsonValue,
+            status: OAuthStatus.CONNECTED,
+            expiresAt: row.expiresAt
+          }
+        });
+        migratedCount += 1;
+      }
+    }
+
+    for (const wa of legacyWaRows) {
+      if (!wa.accessTokenEncrypted) {
+        continue;
+      }
+      if (!shouldSync(wa.tenantId, 'whatsapp', wa.updatedAt)) {
+        continue;
+      }
+
+      const waMetadata: Record<string, unknown> = {
+        wabaId: wa.wabaId,
+        phoneNumberId: wa.phoneNumberId,
+        displayPhoneNumber: wa.displayPhoneNumber,
+        verifiedName: wa.verifiedName
+      };
+
+      await prisma.tenantIntegration.upsert({
+        where: {
+          tenantId_appKey: {
+            tenantId: wa.tenantId,
+            appKey: 'whatsapp'
+          }
+        },
+        update: {
+          connectedByProfileId: wa.tenant.ownerProfileId,
+          externalAccountId: wa.phoneNumberId,
+          accountLabel: wa.verifiedName ?? wa.displayPhoneNumber,
+          accessTokenEncrypted: wa.accessTokenEncrypted,
+          metadataJson: waMetadata as Prisma.InputJsonValue,
+          status: OAuthStatus.CONNECTED,
+          expiresAt: null
+        },
+        create: {
+          tenantId: wa.tenantId,
+          connectedByProfileId: wa.tenant.ownerProfileId,
+          appKey: 'whatsapp',
+          externalAccountId: wa.phoneNumberId,
+          accountLabel: wa.verifiedName ?? wa.displayPhoneNumber,
+          accessTokenEncrypted: wa.accessTokenEncrypted,
+          metadataJson: waMetadata as Prisma.InputJsonValue,
+          status: OAuthStatus.CONNECTED,
+          expiresAt: null
+        }
+      });
+      migratedCount += 1;
+    }
+
+    return migratedCount;
+  }
+
+  async listTenantCatalog(tenantId: string) {
+    await this.syncLegacyOAuthVault(tenantId);
+
+    const [providers, tenantRows] = await Promise.all([
+      prisma.integrationProvider.findMany(),
+      prisma.tenantIntegration.findMany({
+        where: { tenantId }
+      })
+    ]);
+
+    const providerMap = new Map(providers.map((p) => [p.appKey, p]));
+    const tenantMap = new Map(tenantRows.map((t) => [t.appKey, t]));
+
+    return this.getAllMergedPieces().map((resolved) => {
+      const piece = normalizeUnifiedPieceMetadata(resolved);
+      const providerCfg = providerMap.get(piece.appKey);
+      const fallback = resolveEnvPlatformFallback(piece.appKey);
+      const hasPlatformCredentials =
+        piece.authType !== 'OAUTH2' ||
+        Boolean(
+          (providerCfg?.clientId || fallback.clientId) &&
+            (providerCfg?.clientSecretEncrypted || fallback.clientSecret)
+        );
+
+      const vaultRow = tenantMap.get(piece.appKey);
+      const connected = vaultRow?.status === OAuthStatus.CONNECTED;
+      const externalAccountId = vaultRow?.externalAccountId ?? null;
+      const accountLabel = vaultRow?.accountLabel ?? null;
+      const updatedAt = vaultRow?.updatedAt ?? null;
+
+      return {
+        appKey: piece.appKey,
+        displayName: providerCfg?.displayName ?? piece.displayName,
+        description: piece.description,
+        category: piece.category,
+        authType: piece.authType,
+        isEnabled: providerCfg ? providerCfg.isEnabled : true,
+        hasPlatformCredentials,
+        connected,
+        externalAccountId,
+        accountLabel,
+        credentialFields: piece.credentialFields,
+        actions: piece.actions,
+        triggers: piece.triggers,
+        updatedAt
+      };
+    });
+  }
+
+  async connectApp(
+    tenantId: string,
+    profileId: string,
+    appKey: string,
+    input?: {
+      apiKey?: string;
+      metadata?: Record<string, unknown>;
+    }
+  ): Promise<
+    | { mode: 'OAUTH_REDIRECT'; appKey: string; authUrl: string; authorizationUrl: string }
+    | { mode: 'CONNECTED'; appKey: string; connected: true; accountLabel: string }
+  > {
+    const resolved = this.resolvePiece(appKey);
+    if (!resolved) {
+      throw AppError.notFound(`Unknown integration app: ${appKey}`, 'UNKNOWN_INTEGRATION');
+    }
+    const piece = normalizeUnifiedPieceMetadata(resolved);
+
+    const platform = await this.resolvePlatformCredentials(piece.appKey);
+    if (!platform.isEnabled) {
+      throw AppError.forbidden(
+        `${piece.displayName} is disabled by platform administrator`,
+        'INTEGRATION_DISABLED'
+      );
+    }
+
+    if (piece.authType === 'NONE') {
+      await ensureEngineTablesOnce();
+      await prisma.tenantIntegration.upsert({
+        where: {
+          tenantId_appKey: { tenantId, appKey: piece.appKey }
+        },
+        update: {
+          connectedByProfileId: profileId,
+          externalAccountId: piece.appKey,
+          accountLabel: piece.displayName,
+          metadataJson: (input?.metadata ?? {}) as Prisma.InputJsonValue,
+          status: OAuthStatus.CONNECTED
+        },
+        create: {
+          tenantId,
+          connectedByProfileId: profileId,
+          appKey: piece.appKey,
+          externalAccountId: piece.appKey,
+          accountLabel: piece.displayName,
+          metadataJson: (input?.metadata ?? {}) as Prisma.InputJsonValue,
+          status: OAuthStatus.CONNECTED
+        }
+      });
+      return {
+        mode: 'CONNECTED',
+        appKey: piece.appKey,
+        connected: true,
+        accountLabel: piece.displayName
+      };
+    }
+
+    if (
+      piece.authType === 'API_KEY' ||
+      piece.authType === 'SECRET_TEXT' ||
+      piece.authType === 'CUSTOM' ||
+      piece.authType === 'BASIC_AUTH'
+    ) {
+      const apiKey = input?.apiKey?.trim();
+      const metaObj = input?.metadata ?? {};
+      const hasCustomFields = Object.keys(metaObj).length > 0;
+      if (!apiKey && !hasCustomFields) {
+        throw AppError.badRequest(
+          `Credential token/API key is required to connect ${piece.displayName}`,
+          'MISSING_API_KEY'
+        );
+      }
+
+      const accountLabel =
+        (typeof metaObj['shopName'] === 'string' && metaObj['shopName']) ||
+        (typeof metaObj['username'] === 'string' && metaObj['username']) ||
+        piece.displayName;
+      const externalAccountId =
+        (typeof metaObj['shopName'] === 'string' && metaObj['shopName']) || piece.appKey;
+
+      await ensureEngineTablesOnce();
+      await prisma.tenantIntegration.upsert({
+        where: {
+          tenantId_appKey: {
+            tenantId,
+            appKey: piece.appKey
+          }
+        },
+        update: {
+          connectedByProfileId: profileId,
+          externalAccountId,
+          accountLabel,
+          apiKeyEncrypted: apiKey ? encryptSecret(apiKey) : null,
+          metadataJson: metaObj as Prisma.InputJsonValue,
+          status: OAuthStatus.CONNECTED
+        },
+        create: {
+          tenantId,
+          connectedByProfileId: profileId,
+          appKey: piece.appKey,
+          externalAccountId,
+          accountLabel,
+          apiKeyEncrypted: apiKey ? encryptSecret(apiKey) : null,
+          metadataJson: metaObj as Prisma.InputJsonValue,
+          status: OAuthStatus.CONNECTED
+        }
+      });
+
+      return {
+        mode: 'CONNECTED',
+        appKey: piece.appKey,
+        connected: true,
+        accountLabel
+      };
+    }
+
+    if (!platform.clientId || !platform.clientSecret || !piece.authUrl) {
+      throw AppError.badRequest(
+        `${piece.displayName} OAuth client credentials are not configured by Super Admin yet`,
+        'PROVIDER_NOT_CONFIGURED'
+      );
+    }
+
+    const state = signState({
+      tenantId,
+      profileId,
+      appKey: piece.appKey
+    } satisfies GenericOAuthStatePayload);
+
+    const params = new URLSearchParams({
+      client_id: platform.clientId,
+      redirect_uri: buildGenericCallbackUri(piece.appKey),
+      response_type: 'code',
+      state,
+      ...(piece.scopes && piece.scopes.length > 0 ? { scope: piece.scopes.join(' ') } : {}),
+      ...(piece.extraAuthParams ?? {})
+    });
+
+    if (piece.appKey === 'meta_ads' && env.META_ADS_CONFIG_ID) {
+      params.set('config_id', env.META_ADS_CONFIG_ID);
+      params.set('override_default_response_type', 'true');
+      params.set('scope', env.META_ADS_SCOPES);
+    }
+
+    if (piece.appKey === 'whatsapp' && env.META_WA_CONFIG_ID) {
+      params.set('config_id', env.META_WA_CONFIG_ID);
+      params.set('override_default_response_type', 'true');
+    }
+
+    if (META_FAMILY_KEYS.has(piece.appKey) && !params.has('config_id') && piece.scopes) {
+      params.set('scope', piece.scopes.join(','));
+    }
+
+    const authUrl = `${piece.authUrl}?${params.toString()}`;
+    return {
+      mode: 'OAUTH_REDIRECT',
+      appKey: piece.appKey,
+      authUrl,
+      authorizationUrl: authUrl
+    };
+  }
+
+  async handleOAuthCallback(
+    appKey: string,
+    query: { code?: string; state: string; error?: string; error_description?: string }
+  ): Promise<string> {
+    const resolved = this.resolvePiece(appKey);
+    const piece = resolved ? normalizeUnifiedPieceMetadata(resolved) : null;
+    if (!resolved || !piece || !piece.tokenUrl) {
+      throw AppError.badRequest(`Unsupported OAuth integration: ${appKey}`, 'UNKNOWN_INTEGRATION');
+    }
+
+    const state = verifyState<GenericOAuthStatePayload>(query.state);
+    if (state.appKey !== piece.appKey) {
+      throw AppError.badRequest('Integration OAuth state mismatch', 'INVALID_OAUTH_STATE');
+    }
+
+    const scheme = env.APP_DEEP_LINK_SCHEME;
+    if (query.error || !query.code) {
+      const reason = query.error_description ?? query.error ?? 'missing_code';
+      return `${scheme}://oauth/callback?provider=${encodeURIComponent(piece.appKey)}&status=error&reason=${encodeURIComponent(reason)}`;
+    }
+
+    try {
+      const platform = await this.resolvePlatformCredentials(piece.appKey);
+      if (!platform.clientId || !platform.clientSecret) {
+        throw new Error(`${piece.displayName} client credentials are missing`);
+      }
+
+      const tokenRes = await fetch(piece.tokenUrl, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/x-www-form-urlencoded'
+        },
+        body: new URLSearchParams({
+          client_id: platform.clientId,
+          client_secret: platform.clientSecret,
+          redirect_uri: buildGenericCallbackUri(piece.appKey),
+          code: query.code,
+          grant_type: 'authorization_code'
+        }).toString(),
+        signal: AbortSignal.timeout(12000)
+      });
+
+      const rawTokenText = await tokenRes.text().catch(() => '');
+      if (!tokenRes.ok) {
+        logger.error(
+          { appKey: piece.appKey, status: tokenRes.status, body: rawTokenText },
+          'Generic OAuth code exchange failed'
+        );
+        throw new Error(
+          parseMetaErrorMessage(rawTokenText) ?? `Token exchange failed (${tokenRes.status})`
+        );
+      }
+
+      const tokenJson = JSON.parse(rawTokenText) as {
+        access_token?: string;
+        refresh_token?: string;
+        expires_in?: number;
+        authed_user?: { access_token?: string };
+      };
+
+      let accessToken = tokenJson.access_token ?? tokenJson.authed_user?.access_token;
+      let expiresIn = tokenJson.expires_in;
+      if (!accessToken) {
+        throw new Error('Provider response missing access_token');
+      }
+
+      if (META_FAMILY_KEYS.has(piece.appKey)) {
+        const longLivedParams = new URLSearchParams({
+          grant_type: 'fb_exchange_token',
+          client_id: platform.clientId,
+          client_secret: platform.clientSecret,
+          fb_exchange_token: accessToken
+        });
+        const longRes = await fetch(
+          `https://graph.facebook.com/v21.0/oauth/access_token?${longLivedParams.toString()}`,
+          { method: 'GET', signal: AbortSignal.timeout(10000) }
+        ).catch(() => null);
+        if (longRes && longRes.ok) {
+          const longJson = (await longRes.json().catch(() => null)) as {
+            access_token?: string;
+            expires_in?: number;
+          } | null;
+          if (longJson?.access_token) {
+            accessToken = longJson.access_token;
+            expiresIn = longJson.expires_in ?? expiresIn;
+          }
+        }
+      }
+
+      const accountInfo =
+        resolved.kind === 'curated' && resolved.piece.resolveAccountInfo
+          ? await resolved.piece.resolveAccountInfo(accessToken)
+          : { externalAccountId: piece.appKey, accountLabel: piece.displayName };
+
+      const expiresAt =
+        typeof expiresIn === 'number' ? new Date(Date.now() + expiresIn * 1000) : null;
+
+      await ensureEngineTablesOnce();
+      const accessTokenEncrypted = encryptSecret(accessToken);
+      const refreshTokenEncrypted = tokenJson.refresh_token
+        ? encryptSecret(tokenJson.refresh_token)
+        : null;
+
+      await prisma.tenantIntegration.upsert({
+        where: {
+          tenantId_appKey: {
+            tenantId: state.tenantId,
+            appKey: piece.appKey
+          }
+        },
+        update: {
+          connectedByProfileId: state.profileId,
+          externalAccountId: accountInfo.externalAccountId,
+          accountLabel: accountInfo.accountLabel,
+          accessTokenEncrypted,
+          refreshTokenEncrypted,
+          metadataJson: (accountInfo.metadata ?? {}) as Prisma.InputJsonValue,
+          status: OAuthStatus.CONNECTED,
+          expiresAt
+        },
+        create: {
+          tenantId: state.tenantId,
+          connectedByProfileId: state.profileId,
+          appKey: piece.appKey,
+          externalAccountId: accountInfo.externalAccountId,
+          accountLabel: accountInfo.accountLabel,
+          accessTokenEncrypted,
+          refreshTokenEncrypted,
+          metadataJson: (accountInfo.metadata ?? {}) as Prisma.InputJsonValue,
+          status: OAuthStatus.CONNECTED,
+          expiresAt
+        }
+      });
+
+      if (piece.appKey === 'meta_ads' || piece.appKey === 'whatsapp') {
+        const legacyProvider =
+          piece.appKey === 'meta_ads' ? OAuthProvider.META_ADS : OAuthProvider.WHATSAPP_CLOUD;
+        await prisma.oAuthConnection.upsert({
+          where: {
+            tenantId_provider: {
+              tenantId: state.tenantId,
+              provider: legacyProvider
+            }
+          },
+          update: {
+            connectedByProfileId: state.profileId,
+            externalAccountId: accountInfo.externalAccountId,
+            accessTokenEncrypted,
+            refreshTokenEncrypted,
+            metadataJson: (accountInfo.metadata ?? {
+              accountName: accountInfo.accountLabel
+            }) as Prisma.InputJsonValue,
+            status: OAuthStatus.CONNECTED,
+            expiresAt
+          },
+          create: {
+            tenantId: state.tenantId,
+            connectedByProfileId: state.profileId,
+            provider: legacyProvider,
+            externalAccountId: accountInfo.externalAccountId,
+            accessTokenEncrypted,
+            refreshTokenEncrypted,
+            metadataJson: (accountInfo.metadata ?? {
+              accountName: accountInfo.accountLabel
+            }) as Prisma.InputJsonValue,
+            status: OAuthStatus.CONNECTED,
+            expiresAt
+          }
+        });
+        invalidateOAuthCache(state.tenantId);
+      }
+
+      if (state.legacyProvider) {
+        return `${scheme}://oauth/callback?provider=${encodeURIComponent(state.legacyProvider)}&status=connected`;
+      }
+      return `${scheme}://oauth/callback?provider=${encodeURIComponent(piece.appKey)}&status=connected`;
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : 'OAuth connection failed';
+      logger.error({ err, appKey: piece.appKey, tenantId: state.tenantId }, 'Integration OAuth failed');
+      const callbackProvider = state.legacyProvider ?? piece.appKey;
+      return `${scheme}://oauth/callback?provider=${encodeURIComponent(callbackProvider)}&status=error&reason=${encodeURIComponent(reason)}`;
+    }
+  }
+
+  async syncWhatsAppVaultConnection(params: {
+    tenantId: string;
+    connectedByProfileId: string;
+    wabaId: string;
+    phoneNumberId: string;
+    displayPhoneNumber: string;
+    verifiedName: string | null;
+    accessTokenEncrypted: string;
+  }): Promise<void> {
+    await ensureEngineTablesOnce();
+    const metadataJson: Prisma.InputJsonValue = {
+      wabaId: params.wabaId,
+      phoneNumberId: params.phoneNumberId,
+      displayPhoneNumber: params.displayPhoneNumber,
+      verifiedName: params.verifiedName
+    };
+    const accountLabel = params.verifiedName ?? params.displayPhoneNumber;
+
+    await prisma.tenantIntegration.upsert({
+      where: {
+        tenantId_appKey: {
+          tenantId: params.tenantId,
+          appKey: 'whatsapp'
+        }
+      },
+      update: {
+        connectedByProfileId: params.connectedByProfileId,
+        externalAccountId: params.phoneNumberId,
+        accountLabel,
+        accessTokenEncrypted: params.accessTokenEncrypted,
+        metadataJson,
+        status: OAuthStatus.CONNECTED,
+        expiresAt: null
+      },
+      create: {
+        tenantId: params.tenantId,
+        connectedByProfileId: params.connectedByProfileId,
+        appKey: 'whatsapp',
+        externalAccountId: params.phoneNumberId,
+        accountLabel,
+        accessTokenEncrypted: params.accessTokenEncrypted,
+        metadataJson,
+        status: OAuthStatus.CONNECTED,
+        expiresAt: null
+      }
+    });
+    invalidateOAuthCache(params.tenantId);
+  }
+
+  async buildLegacyMetaAuthUrl(
+    tenantId: string,
+    profileId: string,
+    provider: OAuthProvider
+  ): Promise<{ provider: OAuthProvider; authorizationUrl: string }> {
+    const appKey =
+      provider === OAuthProvider.META_ADS
+        ? 'meta_ads'
+        : provider === OAuthProvider.WHATSAPP_CLOUD
+          ? 'whatsapp'
+          : null;
+
+    if (!appKey) {
+      throw AppError.badRequest(
+        `Unsupported OAuth provider: ${provider}`,
+        'UNSUPPORTED_OAUTH_PROVIDER'
+      );
+    }
+
+    const piece = getEnginePiece(appKey);
+    const platform = await this.resolvePlatformCredentials(appKey);
+    if (!piece || !platform.clientId || !platform.clientSecret || !piece.authUrl) {
+      throw AppError.internal(
+        'Meta OAuth is not configured on server',
+        'META_OAUTH_NOT_CONFIGURED'
+      );
+    }
+
+    const state = signState({
+      tenantId,
+      profileId,
+      appKey: piece.appKey,
+      legacyProvider: provider
+    } satisfies GenericOAuthStatePayload);
+
+    const queryParams: Record<string, string> = {
+      client_id: platform.clientId,
+      redirect_uri: buildGenericCallbackUri(piece.appKey),
+      state,
+      response_type: 'code'
+    };
+
+    if (provider === OAuthProvider.META_ADS && env.META_ADS_CONFIG_ID) {
+      queryParams['config_id'] = env.META_ADS_CONFIG_ID;
+      queryParams['override_default_response_type'] = 'true';
+    } else {
+      queryParams['scope'] =
+        provider === OAuthProvider.META_ADS
+          ? env.META_ADS_SCOPES
+          : 'whatsapp_business_management,whatsapp_business_messaging,business_management';
+    }
+
+    const params = new URLSearchParams(queryParams);
+    return {
+      provider,
+      authorizationUrl: `https://www.facebook.com/v21.0/dialog/oauth?${params.toString()}`
+    };
+  }
+
+  async handleLegacyMetaCallback(
+    provider: OAuthProvider,
+    query: { code?: string; state: string; error?: string; error_description?: string }
+  ): Promise<string> {
+    const appKey =
+      provider === OAuthProvider.META_ADS
+        ? 'meta_ads'
+        : provider === OAuthProvider.WHATSAPP_CLOUD
+          ? 'whatsapp'
+          : null;
+
+    if (!appKey) {
+      throw AppError.badRequest(
+        `Unsupported OAuth provider: ${provider}`,
+        'UNSUPPORTED_OAUTH_PROVIDER'
+      );
+    }
+
+    const state = verifyState<GenericOAuthStatePayload>(query.state);
+    const resolvedProvider = state.legacyProvider;
+    if (resolvedProvider && resolvedProvider !== provider) {
+      throw AppError.badRequest('OAuth provider state mismatch', 'INVALID_OAUTH_STATE');
+    }
+
+    return this.handleOAuthCallback(appKey, query);
+  }
+
+  async listLegacyOAuthSummaries(tenantId: string): Promise<CachedOAuthSummary[]> {
+    const cacheKey = oauthCacheKey(tenantId);
+    const cached = oauthConnectionCache.get(cacheKey);
+    if (cached) {
+      return cached;
+    }
+
+    await this.syncLegacyOAuthVault(tenantId);
+    const [legacyRows, vaultRows] = await Promise.all([
+      prisma.oAuthConnection.findMany({
+        where: { tenantId },
+        select: {
+          id: true,
+          tenantId: true,
+          connectedByProfileId: true,
+          provider: true,
+          externalAccountId: true,
+          metadataJson: true,
+          status: true,
+          expiresAt: true,
+          updatedAt: true
+        },
+        orderBy: { provider: 'asc' }
+      }),
+      prisma.tenantIntegration.findMany({
+        where: {
+          tenantId,
+          appKey: { in: ['meta_ads', 'whatsapp'] }
+        }
+      })
+    ]);
+
+    const byProvider = new Map<OAuthProvider, CachedOAuthSummary>(
+      legacyRows.map((row) => [row.provider, row])
+    );
+
+    for (const v of vaultRows) {
+      const provider =
+        v.appKey === 'meta_ads' ? OAuthProvider.META_ADS : OAuthProvider.WHATSAPP_CLOUD;
+      if (!byProvider.has(provider)) {
+        byProvider.set(provider, {
+          id: v.id,
+          tenantId: v.tenantId,
+          connectedByProfileId: v.connectedByProfileId,
+          provider,
+          externalAccountId: v.externalAccountId ?? v.appKey,
+          metadataJson: v.metadataJson,
+          status: v.status,
+          expiresAt: v.expiresAt,
+          updatedAt: v.updatedAt
+        });
+      }
+    }
+
+    const summaries = Array.from(byProvider.values());
+    oauthConnectionCache.set(cacheKey, summaries);
+    return summaries;
+  }
+
+  async disconnectApp(tenantId: string, appKey: string): Promise<{ disconnected: true }> {
+    await ensureEngineTablesOnce();
+    const resolved = this.resolvePiece(appKey);
+    if (!resolved) {
+      throw AppError.notFound(`Unknown integration app: ${appKey}`, 'UNKNOWN_INTEGRATION');
+    }
+    const piece = normalizeUnifiedPieceMetadata(resolved);
+
+    const updated = await prisma.tenantIntegration.updateMany({
+      where: { tenantId, appKey: piece.appKey, status: OAuthStatus.CONNECTED },
+      data: {
+        status: OAuthStatus.DISCONNECTED,
+        accessTokenEncrypted: null,
+        refreshTokenEncrypted: null,
+        apiKeyEncrypted: null,
+        expiresAt: null
+      }
+    });
+
+    let legacyCount = 0;
+    if (piece.appKey === 'meta_ads') {
+      const res = await prisma.oAuthConnection.updateMany({
+        where: { tenantId, provider: OAuthProvider.META_ADS },
+        data: {
+          status: OAuthStatus.DISCONNECTED,
+          accessTokenEncrypted: '',
+          refreshTokenEncrypted: null,
+          expiresAt: null
+        }
+      });
+      legacyCount += res.count;
+    } else if (piece.appKey === 'whatsapp') {
+      const [waRes, oauthRes] = await Promise.all([
+        prisma.whatsAppConnection.updateMany({
+          where: { tenantId },
+          data: {
+            status: OAuthStatus.DISCONNECTED,
+            accessTokenEncrypted: ''
+          }
+        }),
+        prisma.oAuthConnection.updateMany({
+          where: { tenantId, provider: OAuthProvider.WHATSAPP_CLOUD },
+          data: {
+            status: OAuthStatus.DISCONNECTED,
+            accessTokenEncrypted: '',
+            refreshTokenEncrypted: null,
+            expiresAt: null
+          }
+        })
+      ]);
+      legacyCount += waRes.count + oauthRes.count;
+    }
+
+    if (updated.count === 0 && legacyCount === 0) {
+      throw AppError.notFound('Integration connection not found', 'INTEGRATION_NOT_FOUND');
+    }
+
+    invalidateOAuthCache(tenantId);
+    return { disconnected: true };
+  }
+
+  async disconnectLegacyOAuth(
+    tenantId: string,
+    provider: OAuthProvider
+  ): Promise<{ disconnected: true }> {
+    const appKey =
+      provider === OAuthProvider.META_ADS
+        ? 'meta_ads'
+        : provider === OAuthProvider.WHATSAPP_CLOUD
+          ? 'whatsapp'
+          : null;
+
+    if (!appKey) {
+      throw AppError.notFound('OAuth connection not found', 'OAUTH_CONNECTION_NOT_FOUND');
+    }
+
+    try {
+      return await this.disconnectApp(tenantId, appKey);
+    } catch (err) {
+      if (err instanceof AppError && err.code === 'INTEGRATION_NOT_FOUND') {
+        throw AppError.notFound('OAuth connection not found', 'OAUTH_CONNECTION_NOT_FOUND');
+      }
+      throw err;
+    }
+  }
+
+  async getTenantCredentials(
+    tenantId: string,
+    appKey: string
+  ): Promise<DecryptedPieceCredentials | null> {
+    return this.getValidCredentials(tenantId, appKey);
+  }
+
+  async getValidCredentials(
+    tenantId: string,
+    appKey: string
+  ): Promise<DecryptedPieceCredentials | null> {
+    await ensureEngineTablesOnce();
+    const resolved = this.resolvePiece(appKey);
+    if (!resolved) {
+      return null;
+    }
+    const piece = normalizeUnifiedPieceMetadata(resolved);
+
+    let row = await prisma.tenantIntegration.findUnique({
+      where: {
+        tenantId_appKey: {
+          tenantId,
+          appKey: piece.appKey
+        }
+      }
+    });
+
+    if (!row || row.status !== OAuthStatus.CONNECTED) {
+      await this.syncLegacyOAuthVault(tenantId);
+      row = await prisma.tenantIntegration.findUnique({
+        where: {
+          tenantId_appKey: {
+            tenantId,
+            appKey: piece.appKey
+          }
+        }
+      });
+    }
+
+    if (row && row.status === OAuthStatus.CONNECTED) {
+      let accessToken = row.accessTokenEncrypted
+        ? decryptSecret(row.accessTokenEncrypted)
+        : null;
+      const refreshToken = row.refreshTokenEncrypted
+        ? decryptSecret(row.refreshTokenEncrypted)
+        : null;
+      const apiKey = row.apiKeyEncrypted ? decryptSecret(row.apiKeyEncrypted) : null;
+
+      const isExpiringSoon = Boolean(
+        row.expiresAt && row.expiresAt.getTime() - Date.now() < 5 * 60 * 1000
+      );
+
+      if (isExpiringSoon && refreshToken && piece.tokenUrl) {
+        const platform = await this.resolvePlatformCredentials(piece.appKey);
+        if (platform.clientId && platform.clientSecret) {
+          try {
+            const refreshRes = await fetch(piece.tokenUrl, {
+              method: 'POST',
+              headers: {
+                Accept: 'application/json',
+                'Content-Type': 'application/x-www-form-urlencoded'
+              },
+              body: new URLSearchParams({
+                grant_type: 'refresh_token',
+                refresh_token: refreshToken,
+                client_id: platform.clientId,
+                client_secret: platform.clientSecret
+              }).toString(),
+              signal: AbortSignal.timeout(10000)
+            });
+
+            if (refreshRes.ok) {
+              const refreshed = (await refreshRes.json()) as {
+                access_token?: string;
+                refresh_token?: string;
+                expires_in?: number;
+              };
+              if (refreshed.access_token) {
+                accessToken = refreshed.access_token;
+                await prisma.tenantIntegration.update({
+                  where: { id: row.id },
+                  data: {
+                    accessTokenEncrypted: encryptSecret(refreshed.access_token),
+                    ...(refreshed.refresh_token
+                      ? { refreshTokenEncrypted: encryptSecret(refreshed.refresh_token) }
+                      : {}),
+                    expiresAt:
+                      typeof refreshed.expires_in === 'number'
+                        ? new Date(Date.now() + refreshed.expires_in * 1000)
+                        : row.expiresAt
+                  }
+                });
+              }
+            }
+          } catch (err) {
+            logger.warn({ err, tenantId, appKey: piece.appKey }, 'OAuth token refresh attempt failed');
+          }
+        }
+      }
+
+      const metadata =
+        row.metadataJson && typeof row.metadataJson === 'object' && !Array.isArray(row.metadataJson)
+          ? (row.metadataJson as Record<string, unknown>)
+          : {};
+
+      return {
+        tenantId,
+        appKey: piece.appKey,
+        accessToken,
+        refreshToken,
+        apiKey,
+        externalAccountId: row.externalAccountId,
+        metadata
+      };
+    }
+
+    return null;
+  }
+
+  async executeAction(
+    tenantId: string,
+    appKey: string,
+    actionKey: string,
+    input: Record<string, unknown>
+  ): Promise<Record<string, unknown>> {
+    const resolved = this.resolvePiece(appKey);
+    if (!resolved) {
+      throw AppError.notFound(`Unknown integration: ${appKey}`, 'UNKNOWN_INTEGRATION');
+    }
+
+    if (resolved.kind === 'curated') {
+      const piece = resolved.piece;
+      const action = piece.actions.find((item) => item.key === actionKey);
+      if (action) {
+        const credentials = await this.getValidCredentials(tenantId, piece.appKey);
+        if (!credentials) {
+          throw AppError.badRequest(
+            `${piece.displayName} is not connected for this workspace`,
+            'INTEGRATION_NOT_CONNECTED'
+          );
+        }
+        const parsedInput = action.inputSchema.parse(input);
+        return action.execute(parsedInput, credentials);
+      }
+    }
+
+    const compiled = loadCompiledPieceModule(resolved.appKey);
+    const compiledAction = compiled?.piece.getAction(actionKey);
+    if (!compiled || !compiledAction) {
+      throw AppError.notFound(`Unknown action ${actionKey} on ${appKey}`, 'UNKNOWN_ACTION');
+    }
+
+    const credentials = await this.getValidCredentials(tenantId, resolved.appKey);
+    if (compiledAction.requireAuth && !credentials) {
+      throw AppError.badRequest(
+        `${compiled.meta.displayName} is not connected for this workspace`,
+        'INTEGRATION_NOT_CONNECTED'
+      );
+    }
+
+    const { context } = buildCompiledPieceContext({
+      meta: compiled.meta,
+      credentials,
+      propsValue: input
+    });
+    const rawOutput = await compiledAction.run(context);
+    if (rawOutput && typeof rawOutput === 'object' && !Array.isArray(rawOutput)) {
+      return rawOutput as Record<string, unknown>;
+    }
+    return { result: rawOutput ?? null };
+  }
+}
+
+export function extractWhatsAppClientCredentials(
+  creds: DecryptedPieceCredentials | null
+): { phoneNumberId: string; accessToken: string } | null {
+  if (!creds?.accessToken) {
+    return null;
+  }
+  const phoneNumberId =
+    (typeof creds.metadata['phoneNumberId'] === 'string' && creds.metadata['phoneNumberId']) ||
+    creds.externalAccountId ||
+    null;
+  if (!phoneNumberId) {
+    return null;
+  }
+  return {
+    phoneNumberId,
+    accessToken: creds.accessToken
+  };
+}
+
+export const universalIntegrations = new UniversalIntegrationsService();

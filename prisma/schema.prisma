@@ -248,6 +248,10 @@ model Tenant {
   usages             TenantUsage[]
   subscriptionOrders PlatformSubscriptionOrder[]
   auditLogs          AdminAuditLog[]             @relation("AdminAuditTargetTenant")
+  appIntegrations    TenantIntegration[]
+  pendingActions     PendingAgentAction[]
+  automationRules    AutomationRule[]
+  mcpServers         TenantMcpServer[]
 
   @@index([ownerProfileId])
   @@index([currentPlanId])
@@ -625,4 +629,105 @@ model AdminAuditLog {
 
   @@index([createdAt(sort: Desc)])
   @@index([targetTenantId, createdAt(sort: Desc)])
+}
+
+model IntegrationProvider {
+  id                    String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  appKey                String   @unique
+  displayName           String
+  authType              String
+  clientId              String?
+  clientSecretEncrypted String?
+  isEnabled             Boolean  @default(true)
+  configJson            Json?
+  updatedByProfileId    String?  @db.Uuid
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+}
+
+model TenantIntegration {
+  id                    String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId              String      @db.Uuid
+  connectedByProfileId  String      @db.Uuid
+  appKey                String
+  externalAccountId     String?
+  accountLabel          String?
+  accessTokenEncrypted  String?
+  refreshTokenEncrypted String?
+  apiKeyEncrypted       String?
+  metadataJson          Json?
+  status                OAuthStatus @default(CONNECTED)
+  expiresAt             DateTime?
+  createdAt             DateTime    @default(now())
+  updatedAt             DateTime    @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, appKey])
+  @@index([tenantId, status])
+}
+
+model PendingAgentAction {
+  id           String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId     String    @db.Uuid
+  profileId    String    @db.Uuid
+  appKey       String
+  actionKey    String
+  previewType  String
+  payloadJson  Json
+  status       String    @default("PENDING")
+  resultJson   Json?
+  resolvedAt   DateTime?
+  createdAt    DateTime  @default(now())
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, status, createdAt(sort: Desc)])
+}
+
+model AutomationRule {
+  id               String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId         String    @db.Uuid
+  name             String
+  triggerAppKey    String
+  triggerKey       String
+  triggerConfig    Json      @default("{}")
+  triggerStateJson Json      @default("{}")
+  actionAppKey     String
+  actionKey        String
+  actionConfig     Json      @default("{}")
+  isActive         Boolean   @default(true)
+  lastPolledAt     DateTime?
+  lastTriggeredAt  DateTime?
+  lastError        String?
+  runCount         Int       @default(0)
+  webhookSecret    String
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, isActive, createdAt(sort: Desc)])
+  @@index([isActive, lastPolledAt])
+}
+
+model TenantMcpServer {
+  id               String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId         String    @db.Uuid
+  name             String
+  transportType    String
+  url              String?
+  command          String?
+  argsJson         Json      @default("[]")
+  headersEncrypted String?
+  isEnabled        Boolean   @default(true)
+  lastToolsJson    Json      @default("[]")
+  lastSyncedAt     DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, name])
+  @@index([tenantId, isEnabled])
 }

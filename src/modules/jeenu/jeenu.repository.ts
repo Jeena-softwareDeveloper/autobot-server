@@ -92,79 +92,101 @@ export class JeenuRepository {
   }
 
   async loadChatContext(tenantId: string, profileId?: string): Promise<JeenuChatContextData | null> {
-    const [tenant, actorProfile, enabledSkills, allSkillFlags, oauthConnections, whatsappConnection] =
-      await Promise.all([
-        prisma.tenant.findUnique({
-          where: { id: tenantId },
-          select: {
-            id: true,
-            businessName: true,
-            businessCategory: true,
-            businessDetails: true,
-            city: true,
-            state: true,
-            country: true,
-            currencyCode: true,
-            upiId: true,
-            upiPayeeName: true,
-            owner: {
-              select: {
-                fullName: true,
-                preferredLanguage: true
-              }
+    const [
+      tenant,
+      actorProfile,
+      enabledSkills,
+      allSkillFlags,
+      oauthConnections,
+      whatsappConnection,
+      vaultIntegrations
+    ] = await Promise.all([
+      prisma.tenant.findUnique({
+        where: { id: tenantId },
+        select: {
+          id: true,
+          businessName: true,
+          businessCategory: true,
+          businessDetails: true,
+          city: true,
+          state: true,
+          country: true,
+          currencyCode: true,
+          upiId: true,
+          upiPayeeName: true,
+          owner: {
+            select: {
+              fullName: true,
+              preferredLanguage: true
             }
           }
-        }),
-        profileId
-          ? prisma.profile.findUnique({
-              where: { id: profileId },
-              select: {
-                fullName: true,
-                preferredLanguage: true
-              }
-            })
-          : Promise.resolve(null),
-        prisma.tenantSkill.findMany({
-          where: {
-            tenantId,
-            isEnabled: true
-          },
-          orderBy: { skillKey: 'asc' }
-        }),
-        prisma.tenantSkill.findMany({
-          where: { tenantId },
-          select: {
-            skillKey: true,
-            isEnabled: true
-          }
-        }),
-        prisma.oAuthConnection.findMany({
-          where: {
-            tenantId,
-            status: OAuthStatus.CONNECTED
-          },
-          select: {
-            provider: true
-          }
-        }),
-        prisma.whatsAppConnection.findUnique({
-          where: { tenantId },
-          select: {
-            status: true
-          }
-        })
-      ]);
+        }
+      }),
+      profileId
+        ? prisma.profile.findUnique({
+            where: { id: profileId },
+            select: {
+              fullName: true,
+              preferredLanguage: true
+            }
+          })
+        : Promise.resolve(null),
+      prisma.tenantSkill.findMany({
+        where: {
+          tenantId,
+          isEnabled: true
+        },
+        orderBy: { skillKey: 'asc' }
+      }),
+      prisma.tenantSkill.findMany({
+        where: { tenantId },
+        select: {
+          skillKey: true,
+          isEnabled: true
+        }
+      }),
+      prisma.oAuthConnection.findMany({
+        where: {
+          tenantId,
+          status: OAuthStatus.CONNECTED
+        },
+        select: {
+          provider: true
+        }
+      }),
+      prisma.whatsAppConnection.findUnique({
+        where: { tenantId },
+        select: {
+          status: true
+        }
+      }),
+      prisma.tenantIntegration.findMany({
+        where: {
+          tenantId,
+          status: OAuthStatus.CONNECTED,
+          appKey: { in: ['meta_ads', 'whatsapp'] }
+        },
+        select: {
+          appKey: true
+        }
+      })
+    ]);
 
     if (!tenant) {
       return null;
     }
 
-    const metaConnected = oauthConnections.some((conn) => conn.provider === OAuthProvider.META_ADS);
+    const vaultApps = new Set(vaultIntegrations.map((v) => v.appKey));
+    const metaConnected =
+      vaultApps.has('meta_ads') ||
+      oauthConnections.some((conn) => conn.provider === OAuthProvider.META_ADS);
     const whatsappOAuthConnected = oauthConnections.some(
       (conn) => conn.provider === OAuthProvider.WHATSAPP_CLOUD
     );
     const whatsappConnected =
-      whatsappOAuthConnected || whatsappConnection?.status === OAuthStatus.CONNECTED;
+      vaultApps.has('whatsapp') ||
+      whatsappOAuthConnected ||
+      whatsappConnection?.status === OAuthStatus.CONNECTED;
     const upiConnected = Boolean(tenant.upiId && tenant.upiId.trim().length > 0);
 
     return {

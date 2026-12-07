@@ -4,13 +4,16 @@ import { logger } from '../../config/logger.js';
 import { boss } from '../../config/queue.js';
 import { sendRecoveryReminderSms } from '../../integrations/fast2smsClient.js';
 import { sendTextMessage } from '../../integrations/whatsappClient.js';
-import { decryptSecret } from '../../utils/crypto.js';
 import {
   buildUpiFollowUpMessage,
   buildUpiPaymentUri,
   formatPaiseToInr
 } from '../../utils/upi.js';
 import { consumeQuota } from '../admin/quota.service.js';
+import {
+  extractWhatsAppClientCredentials,
+  universalIntegrations
+} from '../engine/universalIntegrations.js';
 import { getIstDateWindow, recoveryRepository } from './recovery.repository.js';
 import {
   RECOVERY_QUEUE_NAMES,
@@ -19,21 +22,6 @@ import {
 } from './recovery.service.js';
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
-
-function extractPhoneNumberId(
-  externalAccountId: string,
-  metadataJson: unknown
-): string {
-  if (
-    metadataJson &&
-    typeof metadataJson === 'object' &&
-    'phoneNumberId' in metadataJson &&
-    typeof (metadataJson as Record<string, unknown>)['phoneNumberId'] === 'string'
-  ) {
-    return (metadataJson as Record<string, string>)['phoneNumberId'] ?? externalAccountId;
-  }
-  return externalAccountId;
-}
 
 function formatPaiseAsInr(paise: bigint): string {
   const rupees = paise / 100n;
@@ -162,17 +150,13 @@ export async function processSendPaymentLinkJobs(
 
     const amountFormatted = formatPaiseToInr(invoice.totalPaise);
     const dueDateStr = invoice.dueDate.toISOString().slice(0, 10);
-    const waConnection = await recoveryRepository.findConnectedWhatsAppOAuth(tenantId);
+    const waCreds = extractWhatsAppClientCredentials(
+      await universalIntegrations.getTenantCredentials(tenantId, 'whatsapp')
+    );
 
     let whatsappDelivered = false;
 
-    if (waConnection && waConnection.status === 'CONNECTED' && waConnection.accessTokenEncrypted) {
-      const accessToken = decryptSecret(waConnection.accessTokenEncrypted);
-      const phoneNumberId = extractPhoneNumberId(
-        waConnection.externalAccountId,
-        waConnection.metadataJson
-      );
-
+    if (waCreds) {
       const messageText = buildUpiFollowUpMessage({
         customerName: invoice.lead.contactName,
         businessName: invoice.tenant.businessName,
@@ -184,7 +168,7 @@ export async function processSendPaymentLinkJobs(
       });
 
       const sent = await sendTextMessage(
-        { phoneNumberId, accessToken },
+        waCreds,
         invoice.lead.contactPhone,
         messageText
       );
@@ -240,30 +224,21 @@ export async function processSendReceiptJobs(
   for (const job of jobs) {
     const { tenantId, invoiceId } = job.data;
 
-    const [invoice, waConnection] = await Promise.all([
+    const [invoice, rawWaCreds] = await Promise.all([
       recoveryRepository.findInvoiceForPaymentLink(tenantId, invoiceId),
-      recoveryRepository.findConnectedWhatsAppOAuth(tenantId)
+      universalIntegrations.getTenantCredentials(tenantId, 'whatsapp')
     ]);
+    const waCreds = extractWhatsAppClientCredentials(rawWaCreds);
 
-    if (
-      !invoice ||
-      !waConnection ||
-      waConnection.status !== 'CONNECTED' ||
-      !waConnection.accessTokenEncrypted
-    ) {
+    if (!invoice || !waCreds) {
       continue;
     }
 
-    const accessToken = decryptSecret(waConnection.accessTokenEncrypted);
-    const phoneNumberId = extractPhoneNumberId(
-      waConnection.externalAccountId,
-      waConnection.metadataJson
-    );
     const amountFormatted = formatPaiseAsInr(invoice.totalPaise);
     const receiptText = `Thank you ${invoice.lead.contactName}! We have received your payment of ${amountFormatted} for Invoice ${invoice.invoiceNumber} (${invoice.tenant.businessName}).`;
 
     const sent = await sendTextMessage(
-      { phoneNumberId, accessToken },
+      waCreds,
       invoice.lead.contactPhone,
       receiptText
     );

@@ -3,10 +3,18 @@ import { env } from './config/env.js';
 import { logger } from './config/logger.js';
 import { pgPool, prisma } from './config/prisma.js';
 import { initQueue, stopQueue } from './config/queue.js';
+import { universalIntegrations } from './modules/engine/universalIntegrations.js';
 import { registerWorkers } from './workers/registerWorkers.js';
 
 async function start(): Promise<void> {
   await prisma.$connect();
+  const migratedCount = await universalIntegrations.syncLegacyOAuthVault().catch((err) => {
+    logger.warn({ err }, 'Legacy OAuth vault sync deferred on startup');
+    return 0;
+  });
+  if (migratedCount > 0) {
+    logger.info({ migratedCount }, 'Synced legacy OAuth tokens into centralized vault');
+  }
   await initQueue();
   await registerWorkers();
 

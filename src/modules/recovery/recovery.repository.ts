@@ -350,17 +350,6 @@ export class RecoveryRepository {
     });
   }
 
-  async findConnectedWhatsAppOAuth(tenantId: string) {
-    return prisma.oAuthConnection.findUnique({
-      where: {
-        tenantId_provider: {
-          tenantId,
-          provider: 'WHATSAPP_CLOUD'
-        }
-      }
-    });
-  }
-
   async recordWhatsAppRecoveryMessage(params: {
     tenantId: string;
     leadId: string;

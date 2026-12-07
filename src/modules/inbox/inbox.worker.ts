@@ -5,27 +5,16 @@ import { prisma } from '../../config/prisma.js';
 import { generateCloserReply } from '../../integrations/deepseekClient.js';
 import { createEmbeddings } from '../../integrations/embeddingClient.js';
 import { sendTextMessage } from '../../integrations/whatsappClient.js';
-import { decryptSecret } from '../../utils/crypto.js';
 import { consumeQuota } from '../admin/quota.service.js';
+import { getSkillPlaybookInstructions } from '../engine/skillsRegistry.js';
+import {
+  extractWhatsAppClientCredentials,
+  universalIntegrations
+} from '../engine/universalIntegrations.js';
 import { formatTenantSkill } from '../jeenu/skillGenerator.service.js';
 import { knowledgeRepository } from '../tenants/knowledge.repository.js';
 import { inboxRepository } from './inbox.repository.js';
 import type { AiReplyJob } from './inbox.service.js';
-
-function extractPhoneNumberId(
-  externalAccountId: string,
-  metadataJson: unknown
-): string {
-  if (
-    metadataJson &&
-    typeof metadataJson === 'object' &&
-    'phoneNumberId' in metadataJson &&
-    typeof (metadataJson as Record<string, unknown>)['phoneNumberId'] === 'string'
-  ) {
-    return (metadataJson as Record<string, string>)['phoneNumberId'] ?? externalAccountId;
-  }
-  return externalAccountId;
-}
 
 export async function processInboxAiReplyJobs(
   jobs: PgBoss.Job<AiReplyJob>[]
@@ -33,10 +22,11 @@ export async function processInboxAiReplyJobs(
   for (const job of jobs) {
     const { tenantId, conversationId, inboundMessageText } = job.data;
 
-    const [{ conversation, tenant, recentMessages }, waConnection] = await Promise.all([
+    const [{ conversation, tenant, recentMessages }, rawWaCreds] = await Promise.all([
       inboxRepository.loadAiReplyContext(tenantId, conversationId),
-      inboxRepository.findConnectedWhatsAppOAuth(tenantId)
+      universalIntegrations.getTenantCredentials(tenantId, 'whatsapp')
     ]);
+    const waCreds = extractWhatsAppClientCredentials(rawWaCreds);
 
     if (!conversation || !tenant || !tenant.botConfig) {
       continue;
@@ -50,7 +40,7 @@ export async function processInboxAiReplyJobs(
       continue;
     }
 
-    if (!waConnection || waConnection.status !== 'CONNECTED' || !waConnection.accessTokenEncrypted) {
+    if (!waCreds) {
       logger.warn({ jobId: job.id, tenantId }, 'WhatsApp Cloud connection missing for AI reply');
       continue;
     }
@@ -95,12 +85,20 @@ export async function processInboxAiReplyJobs(
         return f.customPrompt ? `[${f.category}] ${f.title}: ${f.customPrompt}` : f.title;
       });
 
+    const playbooks = getSkillPlaybookInstructions({
+      requiredKeys: ['automate-whatsapp', 'sales-automator'],
+      industry: tenant.businessCategory,
+      businessDetails: tenant.businessDetails,
+      userMessage: inboundMessageText
+    });
+
     const reply = await generateCloserReply({
       tenantId,
       businessName: tenant.businessName,
       aiSystemTone: tenant.botConfig.aiSystemTone,
       knowledgeContext: knowledgeSnippets,
       activeSkills: activeSkillsSummary,
+      playbooks,
       conversationHistory: recentMessages.map((msg) => ({
         senderType: msg.senderType,
         content: msg.content
@@ -108,14 +106,8 @@ export async function processInboxAiReplyJobs(
       latestCustomerMessage: inboundMessageText
     });
 
-    const accessToken = decryptSecret(waConnection.accessTokenEncrypted);
-    const phoneNumberId = extractPhoneNumberId(
-      waConnection.externalAccountId,
-      waConnection.metadataJson
-    );
-
     const sent = await sendTextMessage(
-      { phoneNumberId, accessToken },
+      waCreds,
       conversation.lead.contactPhone,
       reply.replyText
     );

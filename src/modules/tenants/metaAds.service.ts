@@ -1,11 +1,10 @@
-import { OAuthProvider, OAuthStatus } from '@prisma/client';
 import { z } from 'zod';
 import { logger } from '../../config/logger.js';
 import { prisma } from '../../config/prisma.js';
 import { parseMetaErrorMessage } from '../../integrations/metaError.js';
 import { askDeepSeekJson } from '../../lib/deepseek.js';
 import { AppError } from '../../utils/appError.js';
-import { decryptSecret } from '../../utils/crypto.js';
+import { universalIntegrations } from '../engine/universalIntegrations.js';
 
 const META_GRAPH_VERSION = 'v21.0';
 
@@ -171,7 +170,7 @@ export class MetaAdsService {
     tenantId: string,
     input: CreateMetaAdInput
   ): Promise<MetaAdDraftDetails> {
-    const [tenant, whatsappConn] = await Promise.all([
+    const [tenant, waCreds] = await Promise.all([
       prisma.tenant.findUnique({
         where: { id: tenantId },
         select: {
@@ -183,19 +182,20 @@ export class MetaAdsService {
           owner: { select: { preferredLanguage: true } }
         }
       }),
-      prisma.whatsAppConnection.findUnique({
-        where: { tenantId },
-        select: { displayPhoneNumber: true, status: true }
-      })
+      universalIntegrations.getTenantCredentials(tenantId, 'whatsapp')
     ]);
 
+    const waDisplayPhone =
+      typeof waCreds?.metadata['displayPhoneNumber'] === 'string'
+        ? waCreds.metadata['displayPhoneNumber']
+        : null;
     const businessName = tenant?.businessName ?? 'Our Business';
     const industry = tenant?.businessCategory ?? 'Local Business';
     const city = input.city?.trim() || tenant?.city?.trim() || 'India';
     const dailyBudgetInr = Math.max(100, Math.round(input.dailyBudgetInr ?? 500));
     const objective: MetaAdObjective = input.objective ?? 'OUTCOME_TRAFFIC';
 
-    const digitsPhone = (whatsappConn?.displayPhoneNumber || tenant?.businessPhone || '').replace(
+    const digitsPhone = (waDisplayPhone || tenant?.businessPhone || '').replace(
       /\D/g,
       ''
     );
@@ -276,16 +276,9 @@ export class MetaAdsService {
     currency: string;
     pageId: string | null;
   }> {
-    const conn = await prisma.oAuthConnection.findUnique({
-      where: {
-        tenantId_provider: {
-          tenantId,
-          provider: OAuthProvider.META_ADS
-        }
-      }
-    });
+    const creds = await universalIntegrations.getTenantCredentials(tenantId, 'meta_ads');
 
-    if (!conn || conn.status !== OAuthStatus.CONNECTED || !conn.accessTokenEncrypted) {
+    if (!creds?.accessToken) {
       return {
         connected: false,
         accessToken: null,
@@ -296,17 +289,15 @@ export class MetaAdsService {
       };
     }
 
-    const accessToken = decryptSecret(conn.accessTokenEncrypted);
-    const meta =
-      conn.metadataJson && typeof conn.metadataJson === 'object' && !Array.isArray(conn.metadataJson)
-        ? (conn.metadataJson as Record<string, unknown>)
-        : {};
+    const accessToken = creds.accessToken;
+    const meta = creds.metadata;
+    const extId = creds.externalAccountId ?? '';
 
     let adAccountId =
       typeof meta['adAccountId'] === 'string' && meta['adAccountId'].startsWith('act_')
         ? meta['adAccountId']
-        : conn.externalAccountId.startsWith('act_')
-          ? conn.externalAccountId
+        : extId.startsWith('act_')
+          ? extId
           : null;
     let adAccountName =
       typeof meta['adAccountName'] === 'string' ? meta['adAccountName'] : null;

@@ -1,0 +1,61 @@
+import type { z } from 'zod';
+
+export type PieceAuthType = 'OAUTH2' | 'API_KEY' | 'SECRET_TEXT' | 'CUSTOM';
+
+export type PieceCategory =
+  | 'MARKETING'
+  | 'COMMUNICATION'
+  | 'PRODUCTIVITY'
+  | 'COMMERCE'
+  | 'CRM';
+
+export interface PieceCredentialField {
+  key: string;
+  label: string;
+  required: boolean;
+  secret?: boolean;
+  placeholder?: string;
+}
+
+export interface DecryptedPieceCredentials {
+  tenantId: string;
+  appKey: string;
+  accessToken: string | null;
+  refreshToken: string | null;
+  apiKey: string | null;
+  externalAccountId: string | null;
+  metadata: Record<string, unknown>;
+}
+
+export interface PieceActionDefinition<
+  TSchema extends z.ZodObject<z.ZodRawShape> = z.ZodObject<z.ZodRawShape>
+> {
+  key: string;
+  name: string;
+  description: string;
+  requiresApproval?: boolean;
+  previewType?: 'META_AD_PREVIEW' | 'SOCIAL_POST_PREVIEW';
+  inputSchema: TSchema;
+  execute: (
+    input: z.infer<TSchema>,
+    credentials: DecryptedPieceCredentials
+  ) => Promise<Record<string, unknown>>;
+}
+
+export interface EnginePieceDefinition {
+  appKey: string;
+  displayName: string;
+  description: string;
+  category: PieceCategory;
+  authType: PieceAuthType;
+  authUrl?: string;
+  tokenUrl?: string;
+  scopes?: string[];
+  extraAuthParams?: Record<string, string>;
+  credentialFields?: PieceCredentialField[];
+  actions: PieceActionDefinition[];
+  resolveAccountInfo?: (
+    accessToken: string,
+    extraMetadata?: Record<string, unknown>
+  ) => Promise<{ externalAccountId: string; accountLabel: string; metadata?: Record<string, unknown> }>;
+}

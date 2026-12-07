@@ -341,17 +341,6 @@ export class BillingRepository {
     });
   }
 
-  async findConnectedWhatsAppOAuth(tenantId: string) {
-    return prisma.oAuthConnection.findUnique({
-      where: {
-        tenantId_provider: {
-          tenantId,
-          provider: 'WHATSAPP_CLOUD'
-        }
-      }
-    });
-  }
-
   async recordDispatchedInvoiceMessage(params: {
     tenantId: string;
     invoiceId: string;
