@@ -153,6 +153,33 @@ export const polishBusinessDetailsBodySchema = z.object({
   preferredLanguage: z.enum(['ta', 'en', 'hi', 'te', 'kn', 'ml']).default('en')
 });
 
+export const createMetaAdCampaignBodySchema = z.object({
+  campaignName: z.string().trim().min(2).max(120).optional(),
+  objective: z
+    .enum([
+      'OUTCOME_TRAFFIC',
+      'OUTCOME_ENGAGEMENT',
+      'OUTCOME_LEADS',
+      'OUTCOME_AWARENESS'
+    ])
+    .optional(),
+  dailyBudgetInr: z.coerce.number().min(100).max(500000).optional(),
+  city: z.string().trim().min(2).max(120).optional(),
+  targetAudience: z.string().trim().min(2).max(160).optional(),
+  headline: z.string().trim().min(2).max(100).optional(),
+  primaryText: z.string().trim().min(5).max(500).optional(),
+  destinationUrl: z.string().url().optional(),
+  activateImmediately: z.boolean().optional()
+});
+
+export const metaCampaignParamsSchema = z.object({
+  campaignId: z.string().trim().min(3).max(80)
+});
+
+export const updateMetaCampaignStatusBodySchema = z.object({
+  status: z.enum(['ACTIVE', 'PAUSED'])
+});
+
 export type CreateTenantInput = z.infer<typeof createTenantBodySchema>;
 export type UpdateBotConfigInput = z.infer<typeof updateBotConfigBodySchema>;
 export type OAuthProviderParams = z.infer<typeof oauthProviderParamsSchema>;
@@ -161,3 +188,6 @@ export type UpdateUpiConfigInput = z.infer<typeof updateUpiConfigBodySchema>;
 export type TenantOnboardingInput = z.infer<typeof tenantOnboardingBodySchema>;
 export type OnboardingDraftInput = z.infer<typeof onboardingDraftBodySchema>;
 export type PolishBusinessDetailsInput = z.infer<typeof polishBusinessDetailsBodySchema>;
+export type CreateMetaAdCampaignInput = z.infer<typeof createMetaAdCampaignBodySchema>;
+export type MetaCampaignParams = z.infer<typeof metaCampaignParamsSchema>;
+export type UpdateMetaCampaignStatusInput = z.infer<typeof updateMetaCampaignStatusBodySchema>;

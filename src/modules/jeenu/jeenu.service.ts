@@ -6,6 +6,11 @@ import { formatPaiseToInr } from '../../utils/upi.js';
 import { billingService } from '../billing/billing.service.js';
 import { leadService } from '../leads/lead.service.js';
 import { recoveryService } from '../recovery/recovery.service.js';
+import {
+  metaAdsService,
+  type MetaAdCampaignResult,
+  type MetaAdObjective
+} from '../tenants/metaAds.service.js';
 import { tenantService, type TenantDashboardSummary } from '../tenants/tenant.service.js';
 import { jeenuRepository, type JeenuChatContextData } from './jeenu.repository.js';
 import type { JeenuChatInput, JeenuChatMessageInput } from './jeenu.validation.js';
@@ -23,6 +28,8 @@ export type JeenuIntent =
   | 'HOT_LEADS'
   | 'DISCOVER_LEADS'
   | 'CAPTURE_LEAD'
+  | 'CREATE_META_AD'
+  | 'LIST_META_ADS'
   | 'UPDATE_SKILL';
 
 export type DetectedLanguage = 'en' | 'ta' | 'tanglish' | 'hi';
@@ -54,6 +61,10 @@ export interface HotLeadsWidgetData {
   filterLabel: string;
 }
 
+export interface MetaAdCampaignWidgetData {
+  result: MetaAdCampaignResult;
+}
+
 export type JeenuUiWidget =
   | {
       type: 'DASHBOARD_SUMMARY';
@@ -70,6 +81,10 @@ export type JeenuUiWidget =
   | {
       type: 'HOT_LEADS';
       data: HotLeadsWidgetData;
+    }
+  | {
+      type: 'META_AD_CAMPAIGN';
+      data: MetaAdCampaignWidgetData;
     };
 
 export interface JeenuChatResponse {
@@ -87,6 +102,8 @@ const intentRouterOutputSchema = z.object({
     'HOT_LEADS',
     'DISCOVER_LEADS',
     'CAPTURE_LEAD',
+    'CREATE_META_AD',
+    'LIST_META_ADS',
     'UPDATE_SKILL'
   ]),
   detectedLanguage: z.enum(['en', 'ta', 'tanglish', 'hi']).optional(),
@@ -103,6 +120,26 @@ const intentRouterOutputSchema = z.object({
       phone: z.string().trim().min(7).max(25),
       name: z.string().trim().min(1).max(160).optional(),
       notes: z.string().trim().max(1000).optional()
+    })
+    .nullable()
+    .optional(),
+  metaAdParams: z
+    .object({
+      campaignName: z.string().trim().min(2).max(120).optional(),
+      objective: z
+        .enum([
+          'OUTCOME_TRAFFIC',
+          'OUTCOME_ENGAGEMENT',
+          'OUTCOME_LEADS',
+          'OUTCOME_AWARENESS'
+        ])
+        .optional(),
+      dailyBudgetInr: z.coerce.number().min(100).max(500000).optional(),
+      city: z.string().trim().min(2).max(120).optional(),
+      targetAudience: z.string().trim().min(2).max(160).optional(),
+      headline: z.string().trim().min(2).max(100).optional(),
+      primaryText: z.string().trim().min(5).max(500).optional(),
+      activateNow: z.boolean().optional()
     })
     .nullable()
     .optional(),
@@ -278,12 +315,14 @@ export class JeenuService {
       '- "HOT_LEADS": ONLY when the user explicitly asks to view/check existing leads, hot leads, enquiries, or prospects.',
       '- "DISCOVER_LEADS": When the user asks to find, search, fetch, or discover new business leads in a category/city (e.g. "Find 20 textile leads in Erode", "Search hardware shops in Coimbatore"). Include discoverParams: { category, city, limit }.',
       '- "CAPTURE_LEAD": When the user provides or speaks a customer phone number to save, log a call number, or add a contact/lead (e.g. "9876543210", "Save Ravi 9876543210", "Call from 9876543210 about yarn"). Include captureParams: { phone, name, notes }.',
+      '- "CREATE_META_AD": When the user asks to create, run, launch, boost, set up, or draft a Meta Ad, Facebook Ad, or Instagram Ad campaign (e.g. "Create a Meta ad", "Run Facebook ad in Erode with 500 budget", "meta ads create panu"). Include metaAdParams: { campaignName?, objective?, dailyBudgetInr?, city?, targetAudience?, headline?, primaryText?, activateNow? }.',
+      '- "LIST_META_ADS": When the user asks to check, list, or view status of their existing Meta Ads / Facebook Ad campaigns.',
       '- "UPDATE_SKILL": ONLY when the user explicitly asks to update, change, customize, enable, or disable a business rule, pricing note, or skill setting.',
       '',
       'Detect user message language as "en", "ta" (Tamil script), "tanglish" (Tamil words written in Latin letters), or "hi" (Hindi).',
       'For UPDATE_SKILL only, include skillUpdate with skillKey (one of draftInvoice, overdueDues, hotLeads, leadOutreach, autoReply, dailyBrief), updatedRule, and/or enableSkill.',
-      'For DISCOVER_LEADS only, populate discoverParams and leave others null. For CAPTURE_LEAD only, populate captureParams and leave others null.',
-      'Return valid JSON matching: { "intent": "...", "detectedLanguage": "...", "discoverParams": null | { ... }, "captureParams": null | { ... }, "skillUpdate": null | { ... } }.'
+      'For DISCOVER_LEADS only, populate discoverParams and leave others null. For CAPTURE_LEAD only, populate captureParams and leave others null. For CREATE_META_AD only, populate metaAdParams and leave others null.',
+      'Return valid JSON matching: { "intent": "...", "detectedLanguage": "...", "discoverParams": null | { ... }, "captureParams": null | { ... }, "metaAdParams": null | { ... }, "skillUpdate": null | { ... } }.'
     ].join('\n');
 
     const userPrompt = [
@@ -298,7 +337,7 @@ export class JeenuService {
         systemPrompt,
         userPrompt,
         temperature: 0.1,
-        maxTokens: 280,
+        maxTokens: 320,
         schema: intentRouterOutputSchema,
         tenantId,
         operation: 'jeenu.chat.intentRouter'
@@ -309,6 +348,7 @@ export class JeenuService {
         detectedLanguage: classified.detectedLanguage ?? fallbackLanguage,
         discoverParams: classified.discoverParams ?? null,
         captureParams: classified.captureParams ?? null,
+        metaAdParams: classified.metaAdParams ?? null,
         skillUpdate: classified.skillUpdate ?? null
       };
     } catch {
@@ -317,6 +357,7 @@ export class JeenuService {
         detectedLanguage: fallbackLanguage,
         discoverParams: null,
         captureParams: null,
+        metaAdParams: null,
         skillUpdate: null
       };
     }
@@ -340,7 +381,13 @@ export class JeenuService {
       'Active enabled skills for this tenant:',
       summarizeEnabledSkills(context),
       '',
+      'Agent action capabilities you CAN execute when the owner requests them:',
+      `- Create & manage Meta Ads campaigns (Meta Ads connected: ${context.metaConnected ? 'Yes' : 'No'}).`,
+      `- Discover local B2B leads, save call/phone numbers, and send WhatsApp outreach (WhatsApp connected: ${context.whatsappConnected ? 'Yes' : 'No'}).`,
+      '- Draft GST invoices, list overdue dues, send UPI reminders, and update workspace AI skills.',
+      '',
       'Response rules:',
+      '- You are an action-executing AI business agent, never claim you can only advise when the owner asks to execute one of the capabilities above.',
       '- Reply naturally and concisely (2-3 short sentences max) in the same language/style the user used (if Tanglish use Tanglish, if Tamil script use Tamil, if Hindi use Hindi, if English use crisp Indian English).',
       '- Reference their business name naturally when greeting or introducing yourself.',
       '- Only offer help related to their actual enabled skills and business profile.',
@@ -831,6 +878,101 @@ export class JeenuService {
     };
   }
 
+  private async handleCreateMetaAd(
+    tenantId: string,
+    context: JeenuChatContextData,
+    routerOutput: IntentRouterOutput,
+    language: DetectedLanguage
+  ): Promise<JeenuChatResponse> {
+    const params = routerOutput.metaAdParams;
+    const result = await metaAdsService.createMetaAdCampaign(tenantId, {
+      campaignName: params?.campaignName,
+      objective: params?.objective as MetaAdObjective | undefined,
+      dailyBudgetInr: params?.dailyBudgetInr,
+      city: params?.city,
+      targetAudience: params?.targetAudience,
+      headline: params?.headline,
+      primaryText: params?.primaryText,
+      activateImmediately: params?.activateNow ?? false
+    });
+
+    let replyText: string;
+    if (result.mode === 'CREATED') {
+      replyText =
+        language === 'ta'
+          ? `${context.tenant.businessName} நிறுவனத்திற்காக "${result.draft.campaignName}" Meta Ad கேம்பெய்ன் (₹${result.draft.dailyBudgetInr}/நாள்) உங்கள் Meta Ads Manager-ல் உருவாக்கப்பட்டுவிட்டது. கீழே உள்ள கார்டில் இருந்து Live செய்யலாம்.`
+          : language === 'tanglish'
+            ? `${context.tenant.businessName} kaga "${result.draft.campaignName}" Meta Ad campaign (₹${result.draft.dailyBudgetInr}/day, ${result.draft.city}) unga Meta Ads Manager-la create panniten! Keezha irukkura card la Launch Live click pannunga.`
+            : language === 'hi'
+              ? `${context.tenant.businessName} के लिए "${result.draft.campaignName}" Meta Ad कैंपेन (₹${result.draft.dailyBudgetInr}/दिन) आपके Meta Ads Manager में बना दिया गया है। नीचे कार्ड से इसे Live करें।`
+              : `Created "${result.draft.campaignName}" (₹${result.draft.dailyBudgetInr}/day · ${result.draft.city}) in your Meta Ads Manager. Review the copy below and tap Launch Live when ready.`;
+    } else if (result.mode === 'NEEDS_CONNECTION') {
+      replyText =
+        language === 'ta'
+          ? `${context.tenant.businessName} நிறுவனத்திற்கான Meta Ad வரைவை தயார் செய்துவிட்டேன். இதை உங்கள் கணக்கில் நேரடியாக வெளியிட கீழே Meta Ads இணைக்கவும்.`
+          : language === 'tanglish'
+            ? `Unga ${context.tenant.businessName} kaga Meta Ad copy & campaign draft ready panniten! Idha Meta Ads Manager la publish panna keezha Connect Meta Ads tap pannunga.`
+            : language === 'hi'
+              ? `${context.tenant.businessName} के लिए Meta Ad ड्राफ्ट तैयार है। इसे सीधे अपने अकाउंट में पब्लिश करने के लिए नीचे Meta Ads कनेक्ट करें।`
+              : `I prepared your "${result.draft.campaignName}" ad draft (₹${result.draft.dailyBudgetInr}/day · ${result.draft.city}). Connect your Meta Ads account below so I can publish it directly to Ads Manager.`;
+    } else {
+      replyText =
+        language === 'tanglish'
+          ? `Meta Ads API la error vandhuchu: ${result.note ?? 'Ad account settings check pannunga.'}`
+          : `Meta Ads returned an error while creating the campaign: ${result.note ?? 'Check your Meta Ad account billing & permissions.'}`;
+    }
+
+    return {
+      replyText,
+      intent: 'CREATE_META_AD',
+      uiWidget: {
+        type: 'META_AD_CAMPAIGN',
+        data: { result }
+      }
+    };
+  }
+
+  private async handleListMetaAds(
+    tenantId: string,
+    language: DetectedLanguage
+  ): Promise<JeenuChatResponse> {
+    const listed = await metaAdsService.listCampaigns(tenantId);
+    if (!listed.connected) {
+      const replyText =
+        language === 'tanglish'
+          ? 'Meta Ads innum connect aagala. Connect Meta Ads panitingana unga campaigns status & create ellam naan inga pannuven.'
+          : 'Meta Ads is not connected yet. Connect Meta Ads in Connections so I can create and track campaigns for you.';
+      return {
+        replyText,
+        intent: 'LIST_META_ADS',
+        uiWidget: null
+      };
+    }
+
+    if (listed.campaigns.length === 0) {
+      const replyText =
+        language === 'tanglish'
+          ? 'Unga Meta Ad account la ippo active campaigns edhum illa. "Create Meta ad" nu sollunga, naan udane setup panni tharen.'
+          : 'No campaigns found in your connected Meta Ad account yet. Say "Create a Meta ad" and I will set one up right away.';
+      return {
+        replyText,
+        intent: 'LIST_META_ADS',
+        uiWidget: null
+      };
+    }
+
+    const lines = listed.campaigns
+      .slice(0, 5)
+      .map((c) => `• ${c.name} (${c.effectiveStatus ?? c.status})`)
+      .join('\n');
+
+    return {
+      replyText: `Here are your latest Meta Ad campaigns:\n${lines}`,
+      intent: 'LIST_META_ADS',
+      uiWidget: null
+    };
+  }
+
   async chat(
     tenantId: string,
     profileId: string,
@@ -864,6 +1006,10 @@ export class JeenuService {
     }
 
     if (routed.intent === 'GENERAL_CHAT') {
+      if (/\b(meta\s*ads?|facebook\s*ads?|fb\s*ads?|instagram\s*ads?)\b/i.test(message) && /\b(create|run|launch|make|start|setup|set\s*up|boost|podu|panu|pannu|panna)\b/i.test(message)) {
+        return this.handleCreateMetaAd(tenantId, context, routed, language);
+      }
+
       const phoneCandidate = extractPhoneCandidateFromMessage(message);
       if (phoneCandidate) {
         return this.handleCaptureLead(tenantId, context, phoneCandidate, language);
@@ -881,6 +1027,10 @@ export class JeenuService {
         return this.handleHotLeads(tenantId, context, language);
       case 'DISCOVER_LEADS':
         return this.handleDiscoverLeads(tenantId, routed, language);
+      case 'CREATE_META_AD':
+        return this.handleCreateMetaAd(tenantId, context, routed, language);
+      case 'LIST_META_ADS':
+        return this.handleListMetaAds(tenantId, language);
       case 'UPDATE_SKILL':
         return this.handleUpdateSkill(tenantId, message, routed, language);
       case 'GENERAL_CHAT':

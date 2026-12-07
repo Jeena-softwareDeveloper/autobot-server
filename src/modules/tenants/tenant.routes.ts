@@ -4,13 +4,16 @@ import { tenantGuard } from '../../middlewares/tenantGuard.js';
 import { validateRequest } from '../../middlewares/validateRequest.js';
 import { tenantController } from './tenant.controller.js';
 import {
+  createMetaAdCampaignBodySchema,
   createTenantBodySchema,
+  metaCampaignParamsSchema,
   oauthCallbackQuerySchema,
   oauthProviderParamsSchema,
   onboardingDraftBodySchema,
   polishBusinessDetailsBodySchema,
   tenantOnboardingBodySchema,
   updateBotConfigBodySchema,
+  updateMetaCampaignStatusBodySchema,
   updateUpiConfigBodySchema
 } from './tenant.validation.js';
 
@@ -172,6 +175,41 @@ export async function tenantRoutes(app: FastifyInstance): Promise<void> {
     },
     tenantController.polishBusinessDetails.bind(tenantController)
   );
+
+  app.get(
+    '/meta-ads/campaigns',
+    {
+      preHandler: [authMiddleware, tenantGuard]
+    },
+    tenantController.listMetaAdCampaigns.bind(tenantController)
+  );
+
+  app.post(
+    '/meta-ads/campaigns',
+    {
+      preHandler: [
+        authMiddleware,
+        tenantGuard,
+        validateRequest({ body: createMetaAdCampaignBodySchema })
+      ]
+    },
+    tenantController.createMetaAdCampaign.bind(tenantController)
+  );
+
+  app.post(
+    '/meta-ads/campaigns/:campaignId/status',
+    {
+      preHandler: [
+        authMiddleware,
+        tenantGuard,
+        validateRequest({
+          params: metaCampaignParamsSchema,
+          body: updateMetaCampaignStatusBodySchema
+        })
+      ]
+    },
+    tenantController.updateMetaAdCampaignStatus.bind(tenantController)
+  );
 }
 
 export async function singularTenantOnboardingRoutes(
@@ -224,5 +262,40 @@ export async function singularTenantOnboardingRoutes(
       ]
     },
     tenantController.polishBusinessDetails.bind(tenantController)
+  );
+
+  app.get(
+    '/meta-ads/campaigns',
+    {
+      preHandler: [authMiddleware, tenantGuard]
+    },
+    tenantController.listMetaAdCampaigns.bind(tenantController)
+  );
+
+  app.post(
+    '/meta-ads/campaigns',
+    {
+      preHandler: [
+        authMiddleware,
+        tenantGuard,
+        validateRequest({ body: createMetaAdCampaignBodySchema })
+      ]
+    },
+    tenantController.createMetaAdCampaign.bind(tenantController)
+  );
+
+  app.post(
+    '/meta-ads/campaigns/:campaignId/status',
+    {
+      preHandler: [
+        authMiddleware,
+        tenantGuard,
+        validateRequest({
+          params: metaCampaignParamsSchema,
+          body: updateMetaCampaignStatusBodySchema
+        })
+      ]
+    },
+    tenantController.updateMetaAdCampaignStatus.bind(tenantController)
   );
 }

@@ -2,16 +2,20 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import { transcribeAudio } from '../../integrations/speechClient.js';
 import { sendSuccess } from '../../utils/apiResponse.js';
 import { AppError } from '../../utils/appError.js';
+import { metaAdsService } from './metaAds.service.js';
 import { oauthService } from './oauth.service.js';
 import { tenantService } from './tenant.service.js';
 import type {
+  CreateMetaAdCampaignInput,
   CreateTenantInput,
+  MetaCampaignParams,
   OAuthCallbackQuery,
   OAuthProviderParams,
   OnboardingDraftInput,
   PolishBusinessDetailsInput,
   TenantOnboardingInput,
   UpdateBotConfigInput,
+  UpdateMetaCampaignStatusInput,
   UpdateUpiConfigInput
 } from './tenant.validation.js';
 
@@ -257,6 +261,49 @@ export class TenantController {
       tenantId: headerTenantId || undefined,
       input: body
     });
+    return sendSuccess(reply, result, 200);
+  }
+
+  async createMetaAdCampaign(
+    request: FastifyRequest,
+    reply: FastifyReply
+  ): Promise<FastifyReply> {
+    const tenantId = request.tenant?.tenantId;
+    if (!tenantId) {
+      throw AppError.forbidden('Tenant context required', 'TENANT_CONTEXT_REQUIRED');
+    }
+    const body = request.body as CreateMetaAdCampaignInput;
+    const result = await metaAdsService.createMetaAdCampaign(tenantId, body);
+    return sendSuccess(reply, result, result.mode === 'CREATED' ? 201 : 200);
+  }
+
+  async listMetaAdCampaigns(
+    request: FastifyRequest,
+    reply: FastifyReply
+  ): Promise<FastifyReply> {
+    const tenantId = request.tenant?.tenantId;
+    if (!tenantId) {
+      throw AppError.forbidden('Tenant context required', 'TENANT_CONTEXT_REQUIRED');
+    }
+    const result = await metaAdsService.listCampaigns(tenantId);
+    return sendSuccess(reply, result, 200);
+  }
+
+  async updateMetaAdCampaignStatus(
+    request: FastifyRequest,
+    reply: FastifyReply
+  ): Promise<FastifyReply> {
+    const tenantId = request.tenant?.tenantId;
+    if (!tenantId) {
+      throw AppError.forbidden('Tenant context required', 'TENANT_CONTEXT_REQUIRED');
+    }
+    const params = request.params as MetaCampaignParams;
+    const body = request.body as UpdateMetaCampaignStatusInput;
+    const result = await metaAdsService.updateCampaignStatus(
+      tenantId,
+      params.campaignId,
+      body.status
+    );
     return sendSuccess(reply, result, 200);
   }
 }
