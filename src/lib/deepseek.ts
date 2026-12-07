@@ -1,0 +1,212 @@
+import { z } from 'zod';
+import { env } from '../config/env.js';
+import { logger } from '../config/logger.js';
+import { AppError } from '../utils/appError.js';
+
+const DEEPSEEK_TIMEOUT_MS = 25_000;
+const DEEPSEEK_MAX_RETRIES = 1;
+
+export interface DeepSeekTextRequest {
+  systemPrompt: string;
+  userPrompt: string;
+  temperature?: number;
+  maxTokens?: number;
+  timeoutMs?: number;
+  maxRetries?: number;
+  tenantId?: string;
+  operation?: string;
+}
+
+export interface DeepSeekJsonRequest<T> extends DeepSeekTextRequest {
+  schema?: z.ZodType<T, z.ZodTypeDef, unknown>;
+}
+
+interface DeepSeekUsage {
+  prompt_tokens?: number;
+  completion_tokens?: number;
+  total_tokens?: number;
+}
+
+interface DeepSeekCompletionResponse {
+  id?: string;
+  model?: string;
+  choices?: Array<{
+    message?: {
+      content?: string | null;
+    };
+  }>;
+  usage?: DeepSeekUsage;
+}
+
+function buildCompletionsEndpoint(): string {
+  return `${env.DEEPSEEK_BASE_URL.replace(/\/+$/, '')}/chat/completions`;
+}
+
+function isRetryableStatus(status: number): boolean {
+  return status === 429 || status >= 500;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+function stripJsonCodeFence(rawContent: string): string {
+  const trimmed = rawContent.trim();
+  const fencedMatch = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(trimmed);
+  return fencedMatch?.[1]?.trim() ?? trimmed;
+}
+
+async function callDeepSeekCompletion(params: {
+  systemPrompt: string;
+  userPrompt: string;
+  temperature: number;
+  maxTokens?: number;
+  timeoutMs?: number;
+  maxRetries?: number;
+  jsonMode: boolean;
+  tenantId?: string;
+  operation?: string;
+}): Promise<string> {
+  const endpoint = buildCompletionsEndpoint();
+  const timeoutMs = params.timeoutMs ?? DEEPSEEK_TIMEOUT_MS;
+  const maxRetries = params.maxRetries ?? DEEPSEEK_MAX_RETRIES;
+  const body: Record<string, unknown> = {
+    model: env.DEEPSEEK_MODEL,
+    temperature: params.temperature,
+    messages: [
+      { role: 'system', content: params.systemPrompt },
+      { role: 'user', content: params.userPrompt }
+    ]
+  };
+
+  if (params.maxTokens !== undefined) {
+    body['max_tokens'] = params.maxTokens;
+  }
+
+  if (params.jsonMode) {
+    body['response_format'] = { type: 'json_object' };
+  }
+
+  let lastError: unknown;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    try {
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${env.DEEPSEEK_API_KEY}`
+        },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(timeoutMs)
+      });
+
+      const rawText = await response.text();
+
+      if (!response.ok) {
+        if (attempt < maxRetries && isRetryableStatus(response.status)) {
+          await sleep(400 * 2 ** attempt);
+          continue;
+        }
+        throw AppError.badGateway(
+          `DeepSeek HTTP ${response.status}: ${rawText.slice(0, 200)}`,
+          'DEEPSEEK_HTTP_ERROR'
+        );
+      }
+
+      let payload: DeepSeekCompletionResponse;
+      try {
+        payload = JSON.parse(rawText) as DeepSeekCompletionResponse;
+      } catch {
+        throw AppError.badGateway('DeepSeek returned malformed API payload', 'DEEPSEEK_INVALID_PAYLOAD');
+      }
+
+      logger.info(
+        {
+          tenantId: params.tenantId ?? null,
+          model: payload.model ?? env.DEEPSEEK_MODEL,
+          operation: params.operation ?? 'chat_completion',
+          promptTokens: payload.usage?.prompt_tokens ?? 0,
+          completionTokens: payload.usage?.completion_tokens ?? 0,
+          totalTokens: payload.usage?.total_tokens ?? 0
+        },
+        'DeepSeek token usage'
+      );
+
+      const content = payload.choices?.[0]?.message?.content?.trim();
+      if (!content) {
+        throw AppError.badGateway('DeepSeek returned an empty completion', 'DEEPSEEK_EMPTY_RESPONSE');
+      }
+
+      return content;
+    } catch (error) {
+      lastError = error;
+      if (error instanceof AppError) {
+        throw error;
+      }
+      if (attempt < maxRetries) {
+        await sleep(400 * 2 ** attempt);
+        continue;
+      }
+      throw AppError.badGateway(
+        `DeepSeek request failed: ${error instanceof Error ? error.message : 'Unknown error'}`,
+        'DEEPSEEK_UNREACHABLE'
+      );
+    }
+  }
+
+  throw lastError;
+}
+
+export async function askDeepSeekText(params: DeepSeekTextRequest): Promise<string> {
+  return callDeepSeekCompletion({
+    systemPrompt: params.systemPrompt,
+    userPrompt: params.userPrompt,
+    temperature: params.temperature ?? 0.4,
+    maxTokens: params.maxTokens,
+    timeoutMs: params.timeoutMs,
+    maxRetries: params.maxRetries,
+    jsonMode: false,
+    tenantId: params.tenantId,
+    operation: params.operation
+  });
+}
+
+export async function askDeepSeekJson<T>(params: DeepSeekJsonRequest<T>): Promise<T> {
+  const rawContent = await callDeepSeekCompletion({
+    systemPrompt: params.systemPrompt,
+    userPrompt: params.userPrompt,
+    temperature: params.temperature ?? 0.3,
+    maxTokens: params.maxTokens,
+    timeoutMs: params.timeoutMs,
+    maxRetries: params.maxRetries,
+    jsonMode: true,
+    tenantId: params.tenantId,
+    operation: params.operation
+  });
+
+  const normalized = stripJsonCodeFence(rawContent);
+
+  let parsedJson: unknown;
+  try {
+    parsedJson = JSON.parse(normalized);
+  } catch {
+    throw AppError.badGateway('DeepSeek returned invalid JSON', 'DEEPSEEK_INVALID_JSON');
+  }
+
+  if (params.schema) {
+    const validated = params.schema.safeParse(parsedJson);
+    if (!validated.success) {
+      throw AppError.badGateway(
+        'DeepSeek response failed schema validation',
+        'DEEPSEEK_SCHEMA_MISMATCH'
+      );
+    }
+    return validated.data;
+  }
+
+  return parsedJson as T;
+}

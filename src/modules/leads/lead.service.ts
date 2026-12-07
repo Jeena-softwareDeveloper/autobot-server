@@ -1,0 +1,410 @@
+import crypto from 'node:crypto';
+import { env } from '../../config/env.js';
+import { logger } from '../../config/logger.js';
+import { boss } from '../../config/queue.js';
+import { searchPlaces } from '../../integrations/serperClient.js';
+import { verifyWebhookSignature } from '../../integrations/whatsappClient.js';
+import { AppError } from '../../utils/appError.js';
+import {
+  buildCursorPage,
+  normalizeCursorPagination
+} from '../../utils/cursorPagination.js';
+import { consumeQuota } from '../admin/quota.service.js';
+import { whatsappRepository } from '../whatsapp/whatsapp.repository.js';
+import { leadRepository } from './lead.repository.js';
+import {
+  metaWebhookPayloadSchema,
+  type CaptureLeadInput,
+  type CreateLeadInput,
+  type DiscoverLeadsInput,
+  type ListLeadsQuery,
+  type MetaWebhookVerifyQuery,
+  type OutreachInput,
+  type UpdateLeadInput
+} from './lead.validation.js';
+
+export const LEAD_QUEUE_NAMES = {
+  DISCOVER: 'leads.discover',
+  OUTREACH: 'leads.outreach',
+  META_INGEST: 'leads.meta_ingest'
+} as const;
+
+export type DiscoverLeadsJob = {
+  tenantId: string;
+  requestedByProfileId: string;
+  category: string;
+  city: string;
+  limit: number;
+};
+
+export type OutreachLeadsJob = {
+  tenantId: string;
+  leadId?: string;
+  leadIds?: string[];
+  isManualTrigger?: boolean;
+};
+
+const MIN_OUTREACH_DELAY_SEC = 20;
+const MAX_OUTREACH_DELAY_SEC = 90;
+
+function randomOutreachDelaySeconds(): number {
+  return crypto.randomInt(MIN_OUTREACH_DELAY_SEC, MAX_OUTREACH_DELAY_SEC + 1);
+}
+
+export type MetaLeadIngestJob = {
+  tenantId: string;
+  oauthConnectionId: string;
+  pageId: string;
+  leadgenId: string;
+};
+
+export class LeadService {
+  async enqueueAutoOutreachForLeads(
+    tenantId: string,
+    leadIds: string[]
+  ): Promise<{
+    queuedCount: number;
+    delaySecondsList: number[];
+    whatsappConnected: boolean;
+    skillEnabled: boolean;
+  }> {
+    const eligibility = await leadRepository.resolveOutreachEligibility(tenantId);
+
+    if (
+      !eligibility.whatsappConnected ||
+      !eligibility.skillEnabled ||
+      leadIds.length === 0
+    ) {
+      return {
+        queuedCount: 0,
+        delaySecondsList: [],
+        whatsappConnected: eligibility.whatsappConnected,
+        skillEnabled: eligibility.skillEnabled
+      };
+    }
+
+    const remainingDaily = Math.max(
+      0,
+      eligibility.dailyOutreachLimit - eligibility.dailySentCount
+    );
+    const eligibleLeadIds = Array.from(new Set(leadIds)).slice(0, remainingDaily);
+
+    const delaySecondsList: number[] = [];
+    for (let index = 0; index < eligibleLeadIds.length; index += 1) {
+      const leadId = eligibleLeadIds[index];
+      if (!leadId) {
+        continue;
+      }
+
+      const delaySeconds = randomOutreachDelaySeconds() + index * 12;
+      const startAfter = new Date(Date.now() + delaySeconds * 1000);
+
+      await boss.send(
+        LEAD_QUEUE_NAMES.OUTREACH,
+        {
+          tenantId,
+          leadId
+        } satisfies OutreachLeadsJob,
+        {
+          startAfter,
+          retryLimit: 2,
+          retryDelay: 20,
+          expireInMinutes: 30
+        }
+      );
+
+      delaySecondsList.push(delaySeconds);
+    }
+
+    logger.info(
+      {
+        tenantId,
+        queuedCount: delaySecondsList.length,
+        remainingDaily
+      },
+      'Enqueued automated WhatsApp outreach jobs'
+    );
+
+    return {
+      queuedCount: delaySecondsList.length,
+      delaySecondsList,
+      whatsappConnected: eligibility.whatsappConnected,
+      skillEnabled: eligibility.skillEnabled
+    };
+  }
+
+  async discoverLeadsNow(
+    tenantId: string,
+    input: DiscoverLeadsInput
+  ) {
+    const sourceId = await leadRepository.resolveSourceIdByCode('DISCOVERY');
+    if (sourceId === null) {
+      throw AppError.internal('Discovery lead source is not seeded', 'LEAD_SOURCE_MISSING');
+    }
+
+    const quota = await consumeQuota(tenantId, 'leadScrapesUsed');
+    if (!quota.allowed) {
+      throw AppError.tooManyRequests(
+        `Monthly lead discovery quota reached (${quota.used}/${quota.limit})`,
+        'LEAD_SCRAPE_QUOTA_EXCEEDED'
+      );
+    }
+
+    const places = await searchPlaces(input.category, input.city, input.limit);
+    const insertedLeads = await leadRepository.createDiscoveredLeadsAndReturn(
+      tenantId,
+      sourceId,
+      places
+    );
+
+    const outreachResult = await this.enqueueAutoOutreachForLeads(
+      tenantId,
+      insertedLeads.map((item) => item.id)
+    );
+
+    return {
+      jobId: null as string | null,
+      discoveredCount: places.length,
+      savedCount: insertedLeads.length,
+      duplicateCount: Math.max(0, places.length - insertedLeads.length),
+      outreachQueuedCount: outreachResult.queuedCount,
+      whatsappConnected: outreachResult.whatsappConnected,
+      skillEnabled: outreachResult.skillEnabled,
+      leads: insertedLeads
+    };
+  }
+
+  async captureLead(tenantId: string, input: CaptureLeadInput) {
+    const sourceId = await leadRepository.resolveSourceIdByCode(input.source);
+    if (sourceId === null) {
+      throw AppError.internal(`Lead source ${input.source} is missing`, 'LEAD_SOURCE_MISSING');
+    }
+
+    const contactName = input.name?.trim() || input.phone;
+    const { lead, isNew } = await leadRepository.captureLeadWithDedup(
+      tenantId,
+      sourceId,
+      {
+        contactName,
+        contactPhone: input.phone,
+        notes: input.notes?.trim() || undefined,
+        companyName: input.companyName?.trim() || undefined,
+        city: input.city?.trim() || undefined
+      }
+    );
+
+    if (!isNew) {
+      const eligibility = await leadRepository.resolveOutreachEligibility(tenantId);
+      return {
+        lead,
+        isNew: false,
+        outreachQueued: false,
+        outreachDelaySeconds: null as number | null,
+        whatsappConnected: eligibility.whatsappConnected,
+        skillEnabled: eligibility.skillEnabled
+      };
+    }
+
+    const outreachResult = await this.enqueueAutoOutreachForLeads(tenantId, [lead.id]);
+
+    return {
+      lead,
+      isNew: true,
+      outreachQueued: outreachResult.queuedCount > 0,
+      outreachDelaySeconds: outreachResult.delaySecondsList[0] ?? null,
+      whatsappConnected: outreachResult.whatsappConnected,
+      skillEnabled: outreachResult.skillEnabled
+    };
+  }
+
+  async enqueueDiscover(
+    tenantId: string,
+    requestedByProfileId: string,
+    input: DiscoverLeadsInput
+  ): Promise<{ jobId: string | null }> {
+    const jobId = await boss.send(
+      LEAD_QUEUE_NAMES.DISCOVER,
+      {
+        tenantId,
+        requestedByProfileId,
+        category: input.category,
+        city: input.city,
+        limit: input.limit
+      } satisfies DiscoverLeadsJob,
+      {
+        retryLimit: 2,
+        retryDelay: 10,
+        expireInMinutes: 15
+      }
+    );
+
+    return { jobId };
+  }
+
+  async createManualLead(tenantId: string, input: CreateLeadInput) {
+    const sourceId = await leadRepository.resolveSourceIdByCode('MANUAL');
+    if (sourceId === null) {
+      throw AppError.internal('Manual lead source is not seeded', 'LEAD_SOURCE_MISSING');
+    }
+
+    if (input.assignedProfileId) {
+      const isMember = await leadRepository.verifyTenantMember(tenantId, input.assignedProfileId);
+      if (!isMember) {
+        throw AppError.badRequest(
+          'Assigned profile is not a member of this tenant',
+          'INVALID_ASSIGNED_PROFILE'
+        );
+      }
+    }
+
+    const { lead, isNew } = await leadRepository.captureLeadWithDedup(tenantId, sourceId, {
+      contactName: input.contactName,
+      contactPhone: input.contactPhone,
+      companyName: input.companyName,
+      city: input.city,
+      assignedProfileId: input.assignedProfileId
+    });
+
+    if (isNew) {
+      await this.enqueueAutoOutreachForLeads(tenantId, [lead.id]);
+    }
+
+    return lead;
+  }
+
+  async listLeads(tenantId: string, query: ListLeadsQuery) {
+    const pagination = normalizeCursorPagination(query.cursor, query.limit);
+    const rows = await leadRepository.listLeadsCursor(tenantId, {
+      cursor: pagination.cursor,
+      limit: pagination.limit,
+      status: query.status,
+      sourceCode: query.sourceCode,
+      search: query.search
+    });
+    return buildCursorPage(rows, pagination.limit);
+  }
+
+  async getLeadById(tenantId: string, leadId: string) {
+    const lead = await leadRepository.findLeadByIdScoped(tenantId, leadId);
+    if (!lead) {
+      throw AppError.notFound('Lead not found', 'LEAD_NOT_FOUND');
+    }
+    return lead;
+  }
+
+  async updateLead(tenantId: string, leadId: string, input: UpdateLeadInput) {
+    if (input.assignedProfileId) {
+      const isMember = await leadRepository.verifyTenantMember(tenantId, input.assignedProfileId);
+      if (!isMember) {
+        throw AppError.badRequest(
+          'Assigned profile is not a member of this tenant',
+          'INVALID_ASSIGNED_PROFILE'
+        );
+      }
+    }
+
+    const updated = await leadRepository.updateLeadScoped(tenantId, leadId, input);
+    if (!updated) {
+      throw AppError.notFound('Lead not found', 'LEAD_NOT_FOUND');
+    }
+    return updated;
+  }
+
+  async enqueueOutreach(
+    tenantId: string,
+    input: OutreachInput
+  ): Promise<{ jobId: string | null; queuedCount: number }> {
+    const waConnection = await whatsappRepository.findConnectedWithSecretByTenantId(tenantId);
+    const oauthWa = waConnection
+      ? null
+      : await leadRepository.findConnectedOAuth(tenantId, 'WHATSAPP_CLOUD');
+
+    if (!waConnection && (!oauthWa || oauthWa.status !== 'CONNECTED' || !oauthWa.accessTokenEncrypted)) {
+      throw AppError.badRequest(
+        'Connected WhatsApp Business integration is required for outreach',
+        'WHATSAPP_NOT_CONNECTED'
+      );
+    }
+
+    const uniqueLeadIds = Array.from(new Set(input.leadIds));
+    const jobId = await boss.send(
+      LEAD_QUEUE_NAMES.OUTREACH,
+      {
+        tenantId,
+        leadIds: uniqueLeadIds,
+        isManualTrigger: true
+      } satisfies OutreachLeadsJob,
+      {
+        retryLimit: 2,
+        retryDelay: 15,
+        expireInMinutes: 30
+      }
+    );
+
+    return { jobId, queuedCount: uniqueLeadIds.length };
+  }
+
+  verifyMetaWebhook(query: MetaWebhookVerifyQuery): string {
+    if (
+      query['hub.mode'] === 'subscribe' &&
+      query['hub.verify_token'] === env.META_WEBHOOK_VERIFY_TOKEN &&
+      query['hub.challenge']
+    ) {
+      return query['hub.challenge'];
+    }
+    throw AppError.forbidden('Meta webhook verification failed', 'WEBHOOK_VERIFICATION_FAILED');
+  }
+
+  async handleMetaWebhookEvent(
+    rawBody: Buffer | undefined,
+    signatureHeader: string | undefined,
+    payload: unknown
+  ): Promise<{ accepted: true; enqueued: number }> {
+    if (!rawBody || !verifyWebhookSignature(rawBody, signatureHeader, env.META_APP_SECRET)) {
+      throw AppError.unauthorized('Invalid Meta webhook signature', 'INVALID_WEBHOOK_SIGNATURE');
+    }
+
+    const parsed = metaWebhookPayloadSchema.safeParse(payload);
+    if (!parsed.success) {
+      return { accepted: true, enqueued: 0 };
+    }
+
+    let enqueued = 0;
+    for (const entry of parsed.data.entry ?? []) {
+      for (const change of entry.changes ?? []) {
+        if (change.field !== 'leadgen' || !change.value?.leadgen_id) {
+          continue;
+        }
+        const pageId = change.value.page_id ?? entry.id;
+        if (!pageId) {
+          continue;
+        }
+
+        const connection = await leadRepository.findMetaOAuthByExternalAccountId(pageId);
+        if (!connection) {
+          continue;
+        }
+
+        await boss.send(
+          LEAD_QUEUE_NAMES.META_INGEST,
+          {
+            tenantId: connection.tenantId,
+            oauthConnectionId: connection.id,
+            pageId,
+            leadgenId: change.value.leadgen_id
+          } satisfies MetaLeadIngestJob,
+          {
+            retryLimit: 3,
+            retryDelay: 10,
+            expireInMinutes: 15
+          }
+        );
+        enqueued += 1;
+      }
+    }
+
+    return { accepted: true, enqueued };
+  }
+}
+
+export const leadService = new LeadService();

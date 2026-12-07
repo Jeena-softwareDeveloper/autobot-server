@@ -1,0 +1,201 @@
+import { z } from 'zod';
+import { askDeepSeekJson } from '../lib/deepseek.js';
+
+export interface GenerateOutreachMessageParams {
+  tenantId?: string;
+  businessName: string;
+  businessCategory: string;
+  businessDetails?: string | null;
+  preferredLanguage?: string;
+  aiSystemTone: string;
+  skillCustomPrompt?: string | null;
+  leadName: string;
+  leadNotes?: string | null;
+  leadSource?: string | null;
+  companyName?: string | null;
+  city?: string | null;
+  knowledgeContext: string[];
+}
+
+export interface GenerateCloserReplyParams {
+  tenantId?: string;
+  businessName: string;
+  aiSystemTone: string;
+  knowledgeContext: string[];
+  activeSkills?: string[];
+  conversationHistory: Array<{
+    senderType: string;
+    content: string;
+  }>;
+  latestCustomerMessage: string;
+}
+
+export interface CloserReplyResult {
+  replyText: string;
+  isHotLead: boolean;
+  leadSummary: string;
+  confidenceScore: number;
+}
+
+export interface ParseVoiceToInvoiceDraftParams {
+  tenantId?: string;
+  transcript: string;
+  businessName: string;
+  catalogChunks: string[];
+}
+
+export interface VoiceInvoiceDraftItem {
+  itemName: string;
+  quantity: number;
+  unitPricePaise: number;
+  taxRateBps: number;
+}
+
+export interface VoiceInvoiceDraft {
+  customerName: string;
+  customerPhone: string | null;
+  dueDays: number;
+  items: VoiceInvoiceDraftItem[];
+}
+
+interface VoiceInvoiceDraftResponse {
+  customerName: string;
+  customerPhone: string | null;
+  dueDays: number;
+  items: VoiceInvoiceDraftItem[];
+}
+
+const outreachOutputSchema = z.object({
+  messageText: z.string().trim().min(1).max(2000)
+});
+
+const closerOutputSchema = z.object({
+  replyText: z.string().trim().min(1).max(2000),
+  isHotLead: z.boolean(),
+  leadSummary: z.string().trim().min(1).max(1000),
+  confidenceScore: z.number().min(0).max(1)
+});
+
+const voiceInvoiceDraftSchema = z.object({
+  customerName: z.string().trim().min(1).max(160),
+  customerPhone: z.string().trim().nullable(),
+  dueDays: z.number().int().min(0).max(365),
+  items: z
+    .array(
+      z.object({
+        itemName: z.string().trim().min(1).max(200),
+        quantity: z.number().positive(),
+        unitPricePaise: z.number().int().min(0),
+        taxRateBps: z.number().int().min(0).max(5000)
+      })
+    )
+    .min(1)
+});
+
+export async function generateOutreachMessage(
+  params: GenerateOutreachMessageParams
+): Promise<{ messageText: string }> {
+  const toneGuide =
+    params.aiSystemTone === 'formal_english'
+      ? 'Formal English (polite, crisp, respectful)'
+      : params.aiSystemTone === 'friendly_local'
+        ? 'Friendly Local (warm, approachable everyday Indian conversational style)'
+        : 'Tamil + English (warm natural Tanglish or Tamil + English mix as used in WhatsApp business chats)';
+
+  const systemPrompt = [
+    `You are writing a first WhatsApp message on behalf of "${params.businessName}" (${params.businessCategory}).`,
+    `Language preference: ${params.preferredLanguage ?? 'en'}. Reply style: ${toneGuide}.`,
+    params.businessDetails ? `About the business: ${params.businessDetails}.` : '',
+    params.skillCustomPrompt ? `Special outreach rule: ${params.skillCustomPrompt}.` : '',
+    'Write a short, natural, human-sounding WhatsApp message (2-3 sentences max).',
+    'Start with a warm greeting using the lead name or shop name when natural.',
+    'Reference their context/notes or business category naturally so it feels like a real person texting, never a bot.',
+    'NEVER say "Dear Sir/Madam", NEVER include URLs/spammy links, NEVER sound scripted, and NEVER claim to be an AI bot.',
+    'End with one gentle, low-pressure question (e.g., asking if they are looking for stock/quote or open to a quick chat).',
+    'Do not fabricate prices or guarantees outside businessContext.',
+    'Respond strictly as valid JSON: {"messageText": string}.'
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  const contextSection =
+    params.knowledgeContext.length > 0
+      ? params.knowledgeContext.join('\n---\n')
+      : 'No additional catalog snippets provided.';
+
+  const userPrompt = JSON.stringify({
+    prospect: {
+      name: params.leadName,
+      company: params.companyName ?? null,
+      city: params.city ?? null,
+      notes: params.leadNotes ?? null,
+      source: params.leadSource ?? null
+    },
+    businessContext: contextSection
+  });
+
+  return askDeepSeekJson({
+    systemPrompt,
+    userPrompt,
+    temperature: 0.45,
+    schema: outreachOutputSchema,
+    tenantId: params.tenantId,
+    operation: 'lead_outreach'
+  });
+}
+
+export async function generateCloserReply(
+  params: GenerateCloserReplyParams
+): Promise<CloserReplyResult> {
+  const systemPrompt = [
+    `You are Jeenu, the friendly and knowledgeable AI assistant for "${params.businessName}".`,
+    `Adopt conversational tone: ${params.aiSystemTone} (natural Tamil, English, or bilingual Tamil/English as appropriate).`,
+    'Never describe yourself as a generic AI language model; respond warmly and concisely like a trusted business teammate.',
+    'Follow every rule and pricing guideline listed in activeSkills strictly.',
+    'Answer customer queries accurately using only the provided activeSkills, knowledgeContext, and conversation history.',
+    'Mark isHotLead=true if the customer asks for pricing, quotes, booking, bulk orders, callbacks, payment links, or expresses clear purchase intent.',
+    'Respond strictly as valid JSON with keys: {"replyText": string, "isHotLead": boolean, "leadSummary": string, "confidenceScore": number (0..1)}.'
+  ].join(' ');
+
+  const userPrompt = JSON.stringify({
+    activeSkills: params.activeSkills ?? [],
+    knowledgeContext: params.knowledgeContext,
+    conversationHistory: params.conversationHistory,
+    latestCustomerMessage: params.latestCustomerMessage
+  });
+
+  return askDeepSeekJson({
+    systemPrompt,
+    userPrompt,
+    temperature: 0.3,
+    schema: closerOutputSchema,
+    tenantId: params.tenantId,
+    operation: 'inbox_closer_reply'
+  });
+}
+
+export async function parseVoiceToInvoiceDraft(
+  params: ParseVoiceToInvoiceDraftParams
+): Promise<VoiceInvoiceDraft> {
+  const systemPrompt = [
+    `You are an AI GST billing assistant for "${params.businessName}".`,
+    'Extract an itemized invoice draft from the spoken transcript (which may be Tamil, English, or Tanglish).',
+    'Ground item names, unit prices (in integer paise, 1 INR = 100 paise), and GST rates (in basis points, e.g. 18% = 1800 bps) strictly against catalogChunks when matched.',
+    'If no due period is stated, set dueDays to 7. If phone is unavailable, return customerPhone as null.',
+    'Respond strictly as valid JSON: {"customerName": string, "customerPhone": string | null, "dueDays": number, "items": [{"itemName": string, "quantity": number, "unitPricePaise": number, "taxRateBps": number}]}.'
+  ].join(' ');
+
+  const userPrompt = JSON.stringify({
+    transcript: params.transcript,
+    catalogChunks: params.catalogChunks
+  });
+
+  return askDeepSeekJson<VoiceInvoiceDraftResponse>({
+    systemPrompt,
+    userPrompt,
+    temperature: 0.2,
+    schema: voiceInvoiceDraftSchema,
+    tenantId: params.tenantId,
+    operation: 'voice_invoice_parse'
+  });
+}

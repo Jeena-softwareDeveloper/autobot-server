@@ -1,0 +1,628 @@
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["postgresqlExtensions"]
+}
+
+datasource db {
+  provider   = "postgresql"
+  url        = env("DATABASE_URL")
+  directUrl  = env("DIRECT_URL")
+  extensions = [pgcrypto, vector]
+}
+
+enum PlanStatus {
+  TRIAL
+  ACTIVE
+  SUSPENDED
+}
+
+enum PlatformRole {
+  USER
+  SUPER_ADMIN
+}
+
+enum TenantRole {
+  OWNER
+  MANAGER
+  STAFF
+}
+
+enum OAuthProvider {
+  META_ADS
+  WHATSAPP_CLOUD
+}
+
+enum OAuthStatus {
+  CONNECTED
+  EXPIRED
+  DISCONNECTED
+}
+
+enum KnowledgeDocType {
+  CATALOG
+  PRICE_LIST
+  FAQ
+  POLICY
+}
+
+enum KnowledgeStatus {
+  PROCESSING
+  READY
+  FAILED
+}
+
+enum LeadStatus {
+  NEW
+  AI_CHATTING
+  HOT
+  CONVERTED
+  LOST
+}
+
+enum SenderType {
+  LEAD
+  AI_BOT
+  HUMAN_STAFF
+}
+
+enum MessageType {
+  TEXT
+  AUDIO
+  DOCUMENT
+  PAYMENT_LINK
+}
+
+enum InvoiceStatus {
+  DRAFT
+  SENT
+  PARTIALLY_PAID
+  PAID
+  OVERDUE
+  CANCELLED
+}
+
+enum InvoiceSourceType {
+  VOICE_AI
+  MANUAL
+}
+
+enum PaymentProvider {
+  DIRECT_UPI
+}
+
+enum SubscriptionOrderStatus {
+  CREATED
+  PAID
+  FAILED
+  EXPIRED
+}
+
+enum PaymentLinkStatus {
+  CREATED
+  PAID
+  EXPIRED
+  CANCELLED
+}
+
+enum RecoveryChannel {
+  WHATSAPP
+  FAST2SMS_DLT
+}
+
+enum ReminderStage {
+  PRE_DUE
+  DUE_DAY
+  OVERDUE_1
+  OVERDUE_2
+}
+
+enum BillingCycle {
+  MONTHLY
+  QUARTERLY
+  YEARLY
+}
+
+model Profile {
+  id                  String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  fullName            String
+  phone               String?      @unique
+  email               String?      @unique
+  passwordHash        String?
+  googleId            String?      @unique
+  emailVerified       Boolean      @default(false)
+  verifyCodeHash      String?
+  verifyCodeExpiresAt DateTime?
+  avatarUrl           String?
+  preferredLanguage   String       @default("ta")
+  preferredTheme      String       @default("light")
+  platformRole        PlatformRole @default(USER)
+  isActive            Boolean      @default(true)
+  createdAt           DateTime     @default(now())
+  updatedAt           DateTime     @updatedAt
+
+  otpSessions           OtpSession[]
+  deviceSessions        DeviceSession[]
+  ownedTenants          Tenant[]            @relation("TenantOwner")
+  memberships           TenantMember[]
+  oauthConnections      OAuthConnection[]   @relation("OAuthConnectedBy")
+  updatedBotConfigs     BotConfig[]         @relation("BotConfigUpdatedBy")
+  uploadedKnowledgeDocs KnowledgeDocument[] @relation("KnowledgeUploadedBy")
+  assignedLeads         Lead[]              @relation("LeadAssignedTo")
+  sentMessages          Message[]           @relation("MessageSender")
+  createdInvoices             Invoice[]                   @relation("InvoiceCreatedBy")
+  updatedTenantQuotas         TenantQuota[]               @relation("TenantQuotaUpdatedBy")
+  updatedSubscriptionPlans    SubscriptionPlan[]          @relation("SubscriptionPlanUpdatedBy")
+  initiatedSubscriptionOrders PlatformSubscriptionOrder[] @relation("SubscriptionOrderInitiatedBy")
+  adminAuditLogs              AdminAuditLog[]             @relation("AdminAuditActor")
+}
+
+model OtpSession {
+  id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  profileId  String    @db.Uuid
+  otpHash    String
+  expiresAt  DateTime
+  verifiedAt DateTime?
+  attempts   Int       @default(0)
+  createdAt  DateTime  @default(now())
+
+  profile Profile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+
+  @@index([profileId, createdAt(sort: Desc)])
+}
+
+model EmailOtpSession {
+  id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  email      String
+  deviceId   String?
+  otpHash    String
+  expiresAt  DateTime
+  verifiedAt DateTime?
+  attempts   Int       @default(0)
+  createdAt  DateTime  @default(now())
+
+  @@index([email, createdAt(sort: Desc)])
+}
+
+model DeviceSession {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  profileId       String   @db.Uuid
+  tenantId        String?  @db.Uuid
+  deviceId        String
+  email           String
+  provider        String
+  deviceTokenHash String
+  isTrusted       Boolean  @default(true)
+  expiresAt       DateTime
+  lastUsedAt      DateTime @default(now())
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  profile Profile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+
+  @@unique([deviceId, email])
+  @@index([deviceId])
+}
+
+model Tenant {
+  id               String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  ownerProfileId   String     @db.Uuid
+  currentPlanId    String?    @db.Uuid
+  businessName     String
+  gstin            String?
+  businessAddress  String?
+  country          String?
+  city             String?
+  state            String?
+  businessPhone    String?
+  currencyCode     String?
+  businessCategory String
+  businessDetails   String?    @db.Text
+  upiId             String?
+  upiPayeeName      String?
+  bankName            String?
+  bankAccountHolder   String?
+  bankAccountNumber   String?
+  bankIfscCode        String?
+  onboardingStep      Int        @default(1)
+  onboardingCompleted Boolean    @default(false)
+  planStatus          PlanStatus @default(TRIAL)
+  createdAt        DateTime   @default(now())
+  updatedAt        DateTime   @updatedAt
+
+  owner              Profile                     @relation("TenantOwner", fields: [ownerProfileId], references: [id], onDelete: Restrict)
+  currentPlan        SubscriptionPlan?           @relation("TenantCurrentPlan", fields: [currentPlanId], references: [id], onDelete: SetNull)
+  members            TenantMember[]
+  oauthConnections   OAuthConnection[]
+  whatsappConnection WhatsAppConnection?
+  botConfig          BotConfig?
+  knowledgeDocuments KnowledgeDocument[]
+  knowledgeChunks    KnowledgeChunk[]
+  skills             TenantSkill[]
+  leads              Lead[]
+  conversations      Conversation[]
+  messages           Message[]
+  invoices           Invoice[]
+  paymentLinks       PaymentLink[]
+  recoveryLogs       RecoveryLog[]
+  quota              TenantQuota?
+  usages             TenantUsage[]
+  subscriptionOrders PlatformSubscriptionOrder[]
+  auditLogs          AdminAuditLog[]             @relation("AdminAuditTargetTenant")
+
+  @@index([ownerProfileId])
+  @@index([currentPlanId])
+}
+
+model TenantMember {
+  id        String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId  String     @db.Uuid
+  profileId String     @db.Uuid
+  role      TenantRole
+  createdAt DateTime   @default(now())
+
+  tenant  Tenant  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  profile Profile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, profileId])
+  @@index([profileId])
+}
+
+model OAuthConnection {
+  id                    String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId              String        @db.Uuid
+  connectedByProfileId  String        @db.Uuid
+  provider              OAuthProvider
+  externalAccountId     String
+  accessTokenEncrypted  String
+  refreshTokenEncrypted String?
+  metadataJson          Json?
+  status                OAuthStatus   @default(CONNECTED)
+  expiresAt             DateTime?
+  updatedAt             DateTime      @updatedAt
+
+  tenant      Tenant  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  connectedBy Profile @relation("OAuthConnectedBy", fields: [connectedByProfileId], references: [id], onDelete: Restrict)
+
+  @@unique([tenantId, provider])
+  @@index([tenantId, status])
+}
+
+model WhatsAppConnection {
+  id                   String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId             String      @unique @db.Uuid
+  wabaId               String
+  phoneNumberId        String      @unique
+  displayPhoneNumber   String
+  verifiedName         String?
+  accessTokenEncrypted String
+  status               OAuthStatus @default(CONNECTED)
+  connectedAt          DateTime    @default(now())
+  updatedAt            DateTime    @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([status])
+}
+
+model BotConfig {
+  id                  String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId            String   @unique @db.Uuid
+  autoOutreachEnabled Boolean  @default(false)
+  aiCloserEnabled     Boolean  @default(true)
+  autoRecoveryEnabled Boolean  @default(false)
+  aiSystemTone        String   @default("professional_tamil_english")
+  reminderDaysBefore  Int      @default(2)
+  updatedByProfileId  String   @db.Uuid
+  updatedAt           DateTime @updatedAt
+
+  tenant    Tenant  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  updatedBy Profile @relation("BotConfigUpdatedBy", fields: [updatedByProfileId], references: [id], onDelete: Restrict)
+}
+
+model TenantSkill {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId     String   @db.Uuid
+  skillKey     String
+  isEnabled    Boolean  @default(true)
+  customPrompt String?  @db.Text
+  configJson   Json?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  tenant    Tenant              @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  documents KnowledgeDocument[]
+  chunks    KnowledgeChunk[]
+
+  @@unique([tenantId, skillKey])
+  @@index([tenantId])
+}
+
+model KnowledgeDocument {
+  id                  String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId            String           @db.Uuid
+  skillId             String?          @db.Uuid
+  uploadedByProfileId String           @db.Uuid
+  title               String
+  fileName            String?
+  mimeType            String?
+  docType             KnowledgeDocType
+  rawContent          String
+  status              KnowledgeStatus  @default(PROCESSING)
+  createdAt           DateTime         @default(now())
+  updatedAt           DateTime         @updatedAt
+
+  tenant     Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  skill      TenantSkill?     @relation(fields: [skillId], references: [id], onDelete: SetNull)
+  uploadedBy Profile          @relation("KnowledgeUploadedBy", fields: [uploadedByProfileId], references: [id], onDelete: Restrict)
+  chunks     KnowledgeChunk[]
+
+  @@index([tenantId, skillId])
+  @@index([tenantId, status])
+  @@index([tenantId, status, createdAt(sort: Desc)])
+}
+
+model KnowledgeChunk {
+  id         String                      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId   String                      @map("tenant_id") @db.Uuid
+  documentId String                      @map("document_id") @db.Uuid
+  skillId    String?                     @map("skill_id") @db.Uuid
+  content    String
+  embedding  Unsupported("vector(1536)")
+  tokenCount Int                         @map("token_count")
+  createdAt  DateTime                    @default(now()) @map("created_at")
+
+  tenant   Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  document KnowledgeDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  skill    TenantSkill?      @relation(fields: [skillId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId])
+  @@index([tenantId, skillId])
+  @@index([documentId])
+}
+
+model LeadSource {
+  id    Int    @id @db.SmallInt
+  code  String @unique
+  label String
+
+  leads Lead[]
+}
+
+model Lead {
+  id                String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId          String     @db.Uuid
+  sourceId          Int        @db.SmallInt
+  assignedProfileId String?    @db.Uuid
+  contactName       String
+  contactPhone      String
+  companyName       String?
+  city              String?
+  status            LeadStatus @default(NEW)
+  aiAutoReply       Boolean    @default(true)
+  aiSummary         String?
+  lastContactedAt   DateTime?
+  createdAt         DateTime   @default(now())
+  updatedAt         DateTime   @updatedAt
+
+  tenant       Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  source       LeadSource    @relation(fields: [sourceId], references: [id], onDelete: Restrict)
+  assignedTo   Profile?      @relation("LeadAssignedTo", fields: [assignedProfileId], references: [id], onDelete: SetNull)
+  conversation Conversation?
+  invoices     Invoice[]
+
+  @@unique([tenantId, contactPhone])
+  @@index([tenantId, status, createdAt(sort: Desc)])
+}
+
+model Conversation {
+  id                 String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId           String    @db.Uuid
+  leadId             String    @unique @db.Uuid
+  unreadCount        Int       @default(0)
+  lastMessagePreview String?
+  lastMessageAt      DateTime?
+  updatedAt          DateTime  @updatedAt
+
+  tenant   Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  lead     Lead      @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  messages Message[]
+
+  @@index([tenantId, lastMessageAt(sort: Desc)])
+}
+
+model Message {
+  id                String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId          String      @db.Uuid
+  conversationId    String      @db.Uuid
+  senderType        SenderType
+  senderProfileId   String?     @db.Uuid
+  messageType       MessageType @default(TEXT)
+  content           String
+  mediaUrl          String?
+  externalMessageId String?     @unique
+  deliveryStatus    String
+  createdAt         DateTime    @default(now())
+
+  tenant       Tenant       @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  sender       Profile?     @relation("MessageSender", fields: [senderProfileId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, conversationId, createdAt(sort: Desc)])
+}
+
+model Invoice {
+  id                 String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId           String            @db.Uuid
+  leadId             String            @db.Uuid
+  createdByProfileId String            @db.Uuid
+  invoiceNumber      String
+  subtotalPaise      BigInt
+  taxPaise           BigInt
+  totalPaise         BigInt
+  dueDate            DateTime          @db.Date
+  pdfUrl             String?
+  status             InvoiceStatus     @default(DRAFT)
+  sourceType         InvoiceSourceType @default(MANUAL)
+  rawVoiceTranscript String?
+  utrNumber          String?
+  paidMarkedAt       DateTime?
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+
+  tenant       Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  lead         Lead          @relation(fields: [leadId], references: [id], onDelete: Restrict)
+  createdBy    Profile       @relation("InvoiceCreatedBy", fields: [createdByProfileId], references: [id], onDelete: Restrict)
+  items        InvoiceItem[]
+  paymentLinks PaymentLink[]
+  recoveryLogs RecoveryLog[]
+
+  @@unique([tenantId, invoiceNumber])
+  @@index([tenantId, status, createdAt(sort: Desc)])
+}
+
+model InvoiceItem {
+  id             String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  invoiceId      String  @db.Uuid
+  itemName       String
+  quantity       Decimal @db.Decimal(10, 2)
+  unitPricePaise BigInt
+  taxRateBps     Int
+  lineTotalPaise BigInt
+
+  invoice Invoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+
+  @@index([invoiceId])
+}
+
+model PaymentLink {
+  id             String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId       String            @db.Uuid
+  invoiceId      String            @db.Uuid
+  provider       PaymentProvider
+  providerLinkId String            @unique
+  shortUrl       String
+  amountPaise    BigInt
+  status         PaymentLinkStatus @default(CREATED)
+  paidAt         DateTime?
+  createdAt      DateTime          @default(now())
+
+  tenant  Tenant  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  invoice Invoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, status, createdAt(sort: Desc)])
+}
+
+model RecoveryLog {
+  id             String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId       String          @db.Uuid
+  invoiceId      String          @db.Uuid
+  channel        RecoveryChannel
+  reminderStage  ReminderStage
+  deliveryStatus String
+  sentAt         DateTime        @default(now())
+
+  tenant  Tenant  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  invoice Invoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, invoiceId, sentAt(sort: Desc)])
+}
+
+model TenantQuota {
+  id                     String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId               String    @unique @db.Uuid
+  planExpiresAt          DateTime?
+  monthlyLeadScrapeLimit Int       @default(500)
+  monthlyAiReplyLimit    Int       @default(1000)
+  monthlyVoiceBillLimit  Int       @default(100)
+  monthlySmsLimit        Int       @default(200)
+  updatedByProfileId     String    @db.Uuid
+  updatedAt              DateTime  @updatedAt
+
+  tenant    Tenant  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  updatedBy Profile @relation("TenantQuotaUpdatedBy", fields: [updatedByProfileId], references: [id], onDelete: Restrict)
+}
+
+model TenantUsage {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId        String   @db.Uuid
+  periodKey       String
+  leadScrapesUsed Int      @default(0)
+  aiRepliesUsed   Int      @default(0)
+  voiceBillsUsed  Int      @default(0)
+  smsSentUsed     Int      @default(0)
+  updatedAt       DateTime @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, periodKey])
+  @@index([periodKey])
+}
+
+model SubscriptionPlan {
+  id                     String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  code                   String       @unique
+  name                   String
+  description            String?
+  billingCycle           BillingCycle @default(MONTHLY)
+  durationDays           Int          @default(30)
+  priceInr               Int          @default(0)
+  priceUsd               Int?
+  pricePaise             BigInt
+  billingCycleDays       Int          @default(30)
+  badgeText              String?
+  features               String[]     @default([])
+  quotasJson             Json         @default("{}")
+  monthlyLeadScrapeLimit Int
+  monthlyAiReplyLimit    Int
+  monthlyVoiceBillLimit  Int
+  monthlySmsLimit        Int
+  featuresJson           Json
+  isPopular              Boolean      @default(false)
+  isActive               Boolean      @default(true)
+  sortOrder              Int          @default(0)
+  updatedByProfileId     String       @db.Uuid
+  createdAt              DateTime     @default(now())
+  updatedAt              DateTime     @updatedAt
+
+  updatedBy Profile                     @relation("SubscriptionPlanUpdatedBy", fields: [updatedByProfileId], references: [id], onDelete: Restrict)
+  tenants   Tenant[]                    @relation("TenantCurrentPlan")
+  orders    PlatformSubscriptionOrder[]
+
+  @@index([isActive, sortOrder])
+}
+
+model PlatformSubscriptionOrder {
+  id                   String                  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId             String                  @db.Uuid
+  planId               String                  @db.Uuid
+  initiatedByProfileId String                  @db.Uuid
+  provider             PaymentProvider
+  providerOrderId      String                  @unique
+  providerPaymentId    String?                 @unique
+  checkoutUrl          String
+  amountPaise          BigInt
+  status               SubscriptionOrderStatus @default(CREATED)
+  paidAt               DateTime?
+  createdAt            DateTime                @default(now())
+
+  tenant      Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  plan        SubscriptionPlan @relation(fields: [planId], references: [id], onDelete: Restrict)
+  initiatedBy Profile          @relation("SubscriptionOrderInitiatedBy", fields: [initiatedByProfileId], references: [id], onDelete: Restrict)
+
+  @@index([tenantId, createdAt(sort: Desc)])
+}
+
+model AdminAuditLog {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  adminProfileId String   @db.Uuid
+  targetTenantId String?  @db.Uuid
+  action         String
+  payloadJson    Json?
+  createdAt      DateTime @default(now())
+
+  adminProfile Profile @relation("AdminAuditActor", fields: [adminProfileId], references: [id], onDelete: Restrict)
+  targetTenant Tenant? @relation("AdminAuditTargetTenant", fields: [targetTenantId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt(sort: Desc)])
+  @@index([targetTenantId, createdAt(sort: Desc)])
+}
