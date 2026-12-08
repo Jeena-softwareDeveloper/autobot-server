@@ -318,7 +318,7 @@ async function generateDynamicTaskMenu(params: {
         greetingLocaleHint
       }),
       temperature: 0.3,
-      maxTokens: 520,
+      maxTokens: 1800,
       schema: taskMenuSchema,
       tenantId: params.tenantId,
       operation: 'engine.task_menu'
@@ -419,7 +419,7 @@ async function generateGrowthActionIdeas(
         connectedApps: connectedKeys
       }),
       temperature: 0.4,
-      maxTokens: 550,
+      maxTokens: 1800,
       schema: actionIdeasSchema,
       tenantId: ctx.tenantId,
       operation: 'engine.action_ideas'
@@ -1478,7 +1478,7 @@ export class AgentOrchestrator {
           messages,
           tools: deepSeekTools,
           temperature: 0.25,
-          maxTokens: 600,
+          maxTokens: 2000,
           tenantId: input.tenantId,
           operation: `engine.orchestrator.step_${step + 1}`
         });
@@ -1582,7 +1582,7 @@ export class AgentOrchestrator {
             systemPrompt: `You are Jeenu, an autonomous AI business operator for ${context.tenant.businessName}. ${finalizeLangInstruction} in 1-2 short friendly sentences. NEVER output XML, DSML, JSON, or tool-call tags. Base your reply only on the completed action result.`,
             userPrompt: `User asked: "${message}"\nCompleted result: ${lastToolSummary}\nWrite a concise closing message introducing the interactive card shown below.`,
             temperature: 0.25,
-            maxTokens: 180,
+            maxTokens: 800,
             tenantId: input.tenantId,
             operation: 'engine.orchestrator.finalize'
           });
@@ -1831,7 +1831,7 @@ export class AgentOrchestrator {
           connectedApps
         }),
         temperature: 0.35,
-        maxTokens: 360,
+        maxTokens: 1400,
         schema: composerQuickActionsSchema,
         tenantId,
         operation: 'engine.quick_actions'
