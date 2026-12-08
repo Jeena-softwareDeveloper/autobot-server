@@ -46,25 +46,7 @@ const META_FAMILY_KEYS = new Set([
   'whatsapp'
 ]);
 
-const GOOGLE_FAMILY_KEYS = new Set([
-  'gmail',
-  'google_sheets',
-  'google_drive',
-  'google-calendar',
-  'google-contacts',
-  'google-docs',
-  'google-forms',
-  'google-my-business',
-  'google-slides',
-  'google-tasks',
-  'google-ads',
-  'google-search-console',
-  'google-workspace',
-  'google-bigquery',
-  'google-cloud-storage',
-  'googlechat',
-  'youtube'
-]);
+const GOOGLE_FAMILY_KEYS = new Set(['gmail', 'google_sheets', 'google_drive']);
 
 let ensureTablesPromise: Promise<void> | null = null;
 
