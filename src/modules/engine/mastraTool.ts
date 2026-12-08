@@ -6,6 +6,7 @@ export interface AgentToolContext {
   profileId: string;
   businessName: string;
   industry: string;
+  businessDetails?: string | null;
   city: string | null;
   preferredLanguage: string;
 }

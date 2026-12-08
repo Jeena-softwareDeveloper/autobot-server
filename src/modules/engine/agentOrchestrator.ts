@@ -208,6 +208,221 @@ function describeLanguageInstruction(preferredLanguage?: string): string {
   }
 }
 
+function detectBusinessArchetype(
+  industry: string,
+  businessDetails?: string | null,
+  businessName?: string
+): 'FINANCE' | 'HEALTHCARE' | 'AGENCY' | 'EDUCATION' | 'FOOD' | 'GENERAL' {
+  const haystack = `${industry} ${businessDetails ?? ''} ${businessName ?? ''}`;
+  if (
+    /\b(finance|financial|fincorp|nbfc|loans?|credit|chit|microfinance|mortgage|lending|bank|insurance|capital|gold\s*loan|personal\s*loan|business\s*loan)\b/i.test(
+      haystack
+    )
+  ) {
+    return 'FINANCE';
+  }
+  if (
+    /\b(clinic|medical|dental|hospital|doctor|pharma|health|salon|spa|diagnostic)\b/i.test(
+      haystack
+    )
+  ) {
+    return 'HEALTHCARE';
+  }
+  if (
+    /\b(agency|consult|marketing|software|it\s+services?|freelance|design|architect|legal|ca\b)\b/i.test(
+      haystack
+    )
+  ) {
+    return 'AGENCY';
+  }
+  if (/\b(academy|tuition|school|college|course|coaching|training|institute)\b/i.test(haystack)) {
+    return 'EDUCATION';
+  }
+  if (/\b(food|restaurant|cafe|bakery|hotel|catering|sweets)\b/i.test(haystack)) {
+    return 'FOOD';
+  }
+  return 'GENERAL';
+}
+
+interface TaskMenuItem {
+  key: string;
+  title: string;
+  subtitle: string;
+  prompt: string;
+  icon: string;
+}
+
+function buildIndustryTaskMenu(params: {
+  businessName: string;
+  industry: string;
+  businessDetails?: string | null;
+}): TaskMenuItem[] {
+  const archetype = detectBusinessArchetype(
+    params.industry,
+    params.businessDetails,
+    params.businessName
+  );
+  const growthPrompt = `Suggest growth ideas for ${params.businessName}`;
+
+  if (archetype === 'FINANCE') {
+    return [
+      {
+        key: 'dues',
+        title: 'EMI & Dues',
+        subtitle: 'Track overdue EMIs and send instant UPI payment links',
+        prompt: 'Show pending overdue dues',
+        icon: 'wallet'
+      },
+      {
+        key: 'leads',
+        title: 'Loan Leads',
+        subtitle: 'Capture borrower inquiries or find local loan prospects',
+        prompt: 'Show my hot leads',
+        icon: 'users'
+      },
+      {
+        key: 'billing',
+        title: 'Fee & Receipt',
+        subtitle: 'Draft a processing fee receipt or client bill',
+        prompt: 'Create a GST invoice',
+        icon: 'receipt'
+      },
+      {
+        key: 'daily_brief',
+        title: 'Daily brief',
+        subtitle: "Today's loan inquiries, collections, and overdue EMIs",
+        prompt: 'dashboard',
+        icon: 'chart'
+      },
+      {
+        key: 'growth_ideas',
+        title: 'Growth ideas',
+        subtitle: `Tailored loan lead & marketing ideas for ${params.businessName}`,
+        prompt: growthPrompt,
+        icon: 'rocket'
+      }
+    ];
+  }
+
+  if (archetype === 'HEALTHCARE') {
+    return [
+      {
+        key: 'leads',
+        title: 'Patient Inquiries',
+        subtitle: 'Follow up with new inquiries and book consultations',
+        prompt: 'Show my hot leads',
+        icon: 'users'
+      },
+      {
+        key: 'billing',
+        title: 'Patient Bill',
+        subtitle: 'Draft a consultation or pharmacy receipt quickly',
+        prompt: 'Create a GST invoice',
+        icon: 'receipt'
+      },
+      {
+        key: 'dues',
+        title: 'Pending Balances',
+        subtitle: 'Check pending balances and send polite UPI reminders',
+        prompt: 'Show pending overdue dues',
+        icon: 'wallet'
+      },
+      {
+        key: 'daily_brief',
+        title: 'Daily brief',
+        subtitle: "Today's inquiries, billed visits, and collections",
+        prompt: 'dashboard',
+        icon: 'chart'
+      },
+      {
+        key: 'growth_ideas',
+        title: 'Growth ideas',
+        subtitle: `Tailored patient outreach ideas for ${params.businessName}`,
+        prompt: growthPrompt,
+        icon: 'rocket'
+      }
+    ];
+  }
+
+  if (archetype === 'AGENCY') {
+    return [
+      {
+        key: 'leads',
+        title: 'Client Leads',
+        subtitle: 'Track prospective clients and automate WhatsApp intros',
+        prompt: 'Show my hot leads',
+        icon: 'users'
+      },
+      {
+        key: 'billing',
+        title: 'Client Invoice',
+        subtitle: 'Draft a service or retainer GST invoice in seconds',
+        prompt: 'Create a GST invoice',
+        icon: 'receipt'
+      },
+      {
+        key: 'dues',
+        title: 'Pending Retainers',
+        subtitle: 'See unpaid invoices and send UPI collection links',
+        prompt: 'Show pending overdue dues',
+        icon: 'wallet'
+      },
+      {
+        key: 'daily_brief',
+        title: 'Daily brief',
+        subtitle: "Today's client leads, billed work, and overdue dues",
+        prompt: 'dashboard',
+        icon: 'chart'
+      },
+      {
+        key: 'growth_ideas',
+        title: 'Growth ideas',
+        subtitle: `Tailored client growth ideas for ${params.businessName}`,
+        prompt: growthPrompt,
+        icon: 'rocket'
+      }
+    ];
+  }
+
+  return [
+    {
+      key: 'billing',
+      title: 'Billing',
+      subtitle: 'Draft a GST invoice from items and price',
+      prompt: 'Create a GST invoice',
+      icon: 'receipt'
+    },
+    {
+      key: 'dues',
+      title: 'Dues',
+      subtitle: 'See pending payments and send UPI reminders',
+      prompt: 'Show pending overdue dues',
+      icon: 'wallet'
+    },
+    {
+      key: 'leads',
+      title: 'Leads',
+      subtitle: "Save a customer's number or find local leads",
+      prompt: 'Show my hot leads',
+      icon: 'users'
+    },
+    {
+      key: 'daily_brief',
+      title: 'Daily brief',
+      subtitle: "Today's leads, billed, collected, and overdue",
+      prompt: 'dashboard',
+      icon: 'chart'
+    },
+    {
+      key: 'growth_ideas',
+      title: 'Growth ideas',
+      subtitle: `Tailored marketing ideas for ${params.businessName}`,
+      prompt: growthPrompt,
+      icon: 'rocket'
+    }
+  ];
+}
+
 async function generateGrowthActionIdeas(
   ctx: AgentToolContext,
   focusTopic: string,
@@ -218,21 +433,30 @@ async function generateGrowthActionIdeas(
   ideas: Array<{ title: string; reason: string; actionPrompt: string; appKey?: string }>;
 }> {
   const connectedKeys = catalog.filter((c) => c.connected).map((c) => c.appKey);
+  const archetype = detectBusinessArchetype(ctx.industry, ctx.businessDetails, ctx.businessName);
   const skillExcerpts = skills
     .map((s) => `### ${s.name}\n${s.content.slice(0, 1400)}`)
     .join('\n\n');
+
+  const domainExamples =
+    archetype === 'FINANCE'
+      ? 'for example: "Create a Rs 500/day Meta Ad for quick loans", "Send WhatsApp loan eligibility follow-ups", "Show overdue EMI dues", "Sync loan inquiries to Google Sheets"'
+      : 'for example: "Create a Rs 500/day Meta Ad", "Find local prospects", "Send WhatsApp follow-up to customers", "Create GST invoice"';
 
   try {
     return await askDeepSeekJson({
       systemPrompt: [
         `You are Jeenu, a proactive Indian SMB Growth & Operations Agent for "${ctx.businessName}" (Industry: ${ctx.industry}, City: ${ctx.city ?? 'India'}, Language mode: ${describeLanguageInstruction(ctx.preferredLanguage)}).`,
-        'Use the loaded marketing playbooks below to propose 3-4 immediately executable revenue ideas tailored to this business.',
-        'Each idea MUST include a concise actionPrompt the user can tap or say next to execute it (for example: "Create a Rs 500/day Meta Ad", "Find 20 wholesale buyers", "Send WhatsApp offer to customers", "Create GST invoice").',
+        ctx.businessDetails ? `Business profile: ${ctx.businessDetails}` : '',
+        'Propose 3-4 immediately executable ideas strictly tailored to THIS exact business type (never say "shop" or "wholesale" if this is a financial/loan, healthcare, or service business).',
+        `Each idea MUST include a concise actionPrompt the user can tap or say next to execute it (${domainExamples}).`,
         'Match the user language/tone naturally in summary and descriptions.',
         'Return strictly valid JSON: {"summary": string, "ideas": [{"title": string, "reason": string, "actionPrompt": string, "appKey"?: string}]}.',
         '',
         skillExcerpts
-      ].join('\n'),
+      ]
+        .filter(Boolean)
+        .join('\n'),
       userPrompt: JSON.stringify({
         focusTopic,
         connectedApps: connectedKeys
@@ -244,24 +468,50 @@ async function generateGrowthActionIdeas(
       operation: 'engine.action_ideas'
     });
   } catch {
+    if (archetype === 'FINANCE') {
+      return {
+        summary: `Here are high-impact growth & collection actions for ${ctx.businessName} (${ctx.industry}):`,
+        ideas: [
+          {
+            title: 'Run Local Loan Lead Meta Ad',
+            reason: `Capture qualified borrowers within ${ctx.city ?? 'your area'} straight into WhatsApp.`,
+            actionPrompt: `Create a ₹500/day Meta Ad for ${ctx.businessName} loan services`,
+            appKey: 'meta_ads'
+          },
+          {
+            title: 'Automate EMI & Due Reminders',
+            reason: 'Follow up on pending repayments with polite WhatsApp + Direct UPI links.',
+            actionPrompt: 'Show overdue dues',
+            appKey: 'whatsapp'
+          },
+          {
+            title: 'Follow Up Hot Loan Inquiries',
+            reason: 'Prioritize recent borrower leads and send fast documentation checklists.',
+            actionPrompt: 'Show my hot leads',
+            appKey: 'whatsapp'
+          }
+        ]
+      };
+    }
+
     return {
       summary: `Here are high-impact growth actions for ${ctx.businessName} (${ctx.industry}):`,
       ideas: [
         {
           title: 'Launch Local Radius Meta Ad',
-          reason: 'Reach nearby buyers within 5km with a direct WhatsApp or store offer.',
+          reason: `Reach nearby prospects in ${ctx.city ?? 'your city'} with a direct WhatsApp campaign.`,
           actionPrompt: `Create a ₹500/day Meta Ad for ${ctx.businessName}`,
           appKey: 'meta_ads'
         },
         {
           title: 'Discover & Message Local Leads',
-          reason: 'Find B2B/local prospects and let Jeenu send a warm WhatsApp intro.',
+          reason: `Find ${ctx.industry} prospects and let Jeenu send a warm WhatsApp intro.`,
           actionPrompt: `Find 20 ${ctx.industry} leads in ${ctx.city ?? 'Erode'}`,
           appKey: 'whatsapp'
         },
         {
           title: 'Collect Pending Dues via UPI',
-          reason: 'Recover unpaid bills faster with polite WhatsApp + Direct UPI links.',
+          reason: 'Recover unpaid balances faster with polite WhatsApp + Direct UPI links.',
           actionPrompt: 'Show overdue dues',
           appKey: 'whatsapp'
         }
@@ -1052,6 +1302,7 @@ export class AgentOrchestrator {
       profileId: input.profileId,
       businessName: context.tenant.businessName,
       industry: context.tenant.businessCategory,
+      businessDetails: context.tenant.businessDetails,
       city: context.tenant.city,
       preferredLanguage: context.preferredLanguage
     };
@@ -1065,11 +1316,15 @@ export class AgentOrchestrator {
     if (isSimpleGreetingOrMenu) {
       const isTamilGreeting = /\b(vanakkam|vannakkam|enna)\b/i.test(trimmedGreeting);
       const isHindiGreeting = /\b(namaste|namaskaram)\b/i.test(trimmedGreeting);
+      const categoryLabel =
+        context.tenant.businessCategory && context.tenant.businessCategory !== 'General'
+          ? ` (${context.tenant.businessCategory})`
+          : '';
       const greetingText = isTamilGreeting
-        ? `Vanakkam! I'm Jeenu, your business agent for ${context.tenant.businessName}. Pick a task to start:`
+        ? `Vanakkam! I'm Jeenu, your business agent for ${context.tenant.businessName}${categoryLabel}. Pick a task to start:`
         : isHindiGreeting
-          ? `Namaste! I'm Jeenu, your business agent for ${context.tenant.businessName}. Pick a task to start:`
-          : `Hi! I'm Jeenu, your business agent for ${context.tenant.businessName}. Pick a task to start:`;
+          ? `Namaste! I'm Jeenu, your business agent for ${context.tenant.businessName}${categoryLabel}. Pick a task to start:`
+          : `Hi! I'm Jeenu, your business agent for ${context.tenant.businessName}${categoryLabel}. Pick a task to start:`;
 
       return {
         intent: 'GENERAL_CHAT',
@@ -1077,43 +1332,11 @@ export class AgentOrchestrator {
         uiWidget: {
           type: 'TASK_MENU',
           data: {
-            tasks: [
-              {
-                key: 'billing',
-                title: 'Billing',
-                subtitle: 'Draft a GST invoice from items and price',
-                prompt: 'Create a GST invoice',
-                icon: 'receipt'
-              },
-              {
-                key: 'dues',
-                title: 'Dues',
-                subtitle: 'See pending payments and send UPI reminders',
-                prompt: 'Show pending overdue dues',
-                icon: 'wallet'
-              },
-              {
-                key: 'leads',
-                title: 'Leads',
-                subtitle: "Save a customer's number or find local leads",
-                prompt: 'Show my hot leads',
-                icon: 'users'
-              },
-              {
-                key: 'daily_brief',
-                title: 'Daily brief',
-                subtitle: "Today's leads, billed, collected, and overdue",
-                prompt: 'dashboard',
-                icon: 'chart'
-              },
-              {
-                key: 'growth_ideas',
-                title: 'Growth ideas',
-                subtitle: 'Tailored marketing ideas for your shop',
-                prompt: `Suggest growth ideas for ${context.tenant.businessName}`,
-                icon: 'rocket'
-              }
-            ],
+            tasks: buildIndustryTaskMenu({
+              businessName: context.tenant.businessName,
+              industry: context.tenant.businessCategory,
+              businessDetails: context.tenant.businessDetails
+            }),
             footerHint: "Or type `dashboard` to pull today's numbers."
           }
         }
