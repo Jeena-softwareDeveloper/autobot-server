@@ -79,30 +79,30 @@ const composerQuickActionsSchema = z.object({
   actions: z
     .array(
       z.object({
-        key: z.string().trim().min(2).max(40),
-        label: z.string().trim().min(2).max(45),
-        prompt: z.string().trim().min(4).max(200),
-        iconKind: z.enum(['ads', 'dot', 'spark']).default('dot')
+        key: z.string().trim().min(2).max(60),
+        label: z.string().trim().min(2).max(60),
+        prompt: z.string().trim().min(4).max(320),
+        iconKind: z.enum(['ads', 'dot', 'spark']).catch('dot')
       })
     )
     .min(2)
-    .max(4)
+    .max(5)
 });
 
 const taskMenuSchema = z.object({
-  greeting: z.string().trim().min(8).max(220),
+  greeting: z.string().trim().min(8).max(300),
   tasks: z
     .array(
       z.object({
-        key: z.string().trim().min(2).max(40),
-        title: z.string().trim().min(2).max(40),
-        subtitle: z.string().trim().min(6).max(120),
-        prompt: z.string().trim().min(3).max(180),
-        icon: z.enum(['receipt', 'wallet', 'users', 'chart', 'rocket']).default('spark' as any)
+        key: z.string().trim().min(2).max(60),
+        title: z.string().trim().min(2).max(60),
+        subtitle: z.string().trim().min(6).max(220),
+        prompt: z.string().trim().min(3).max(400),
+        icon: z.string().trim().default('rocket')
       })
     )
     .min(3)
-    .max(5)
+    .max(6)
 });
 
 export interface ComposerQuickActionDto {
@@ -326,13 +326,18 @@ async function generateDynamicTaskMenu(params: {
 
     const result = {
       greeting: generated.greeting,
-      tasks: generated.tasks.map((t, idx) => ({
-        key: t.key.toLowerCase().replace(/[^a-z0-9_]/g, '_') || `task_${idx}`,
-        title: t.title,
-        subtitle: t.subtitle,
-        prompt: t.prompt,
-        icon: t.icon
-      }))
+      tasks: generated.tasks.slice(0, 5).map((t, idx) => {
+        const icon = ['receipt', 'wallet', 'users', 'chart', 'rocket'].includes(t.icon)
+          ? t.icon
+          : 'rocket';
+        return {
+          key: t.key.toLowerCase().replace(/[^a-z0-9_]/g, '_') || `task_${idx}`,
+          title: t.title.slice(0, 40),
+          subtitle: t.subtitle.slice(0, 120),
+          prompt: t.prompt,
+          icon
+        };
+      })
     };
 
     taskMenuCache.set(params.tenantId, {
@@ -1817,10 +1822,11 @@ export class AgentOrchestrator {
     try {
       const generated = await askDeepSeekJson({
         systemPrompt: [
-          'You generate 3 or 4 ultra-short quick-action pill buttons displayed right above a chat box in an AI Business Agent app.',
+          'You generate 3 or 4 ultra-short quick-action pill buttons displayed right above a chat box for the BUSINESS OWNER operating their business with Jeenu AI.',
+          'CRITICAL: The user is the BUSINESS OWNER/OPERATOR running this company, NOT an end-customer.',
           'Analyze the business name, category, business description, and connected apps dynamically.',
-          'Each `label` MUST be 2–3 concise words (ideally <= 22 characters) that directly match what THIS specific business actually does.',
-          'Each `prompt` must be an actionable prompt for Jeenu chat to execute.',
+          'Each `label` MUST be 2–3 concise words (ideally <= 22 characters) representing an owner action (for example: lead generation ads, overdue payment/EMI collection, AI collection/follow-up calls, receipts/invoices, client outreach, or analytics).',
+          'Each `prompt` must be a first-person command from the business owner asking Jeenu AI to perform that work for their business.',
           'Return strictly JSON: {"actions": [{"key": string, "label": string, "prompt": string, "iconKind": "ads" | "dot" | "spark"}]}'
         ].join('\n'),
         userPrompt: JSON.stringify({
