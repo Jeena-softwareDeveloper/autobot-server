@@ -66,7 +66,11 @@ export class TenantController {
       throw AppError.forbidden('Tenant context required', 'TENANT_CONTEXT_REQUIRED');
     }
     const params = request.params as OAuthProviderParams;
-    const result = oauthService.buildAuthorizationUrl(tenantId, profileId, params.provider);
+    const result = await oauthService.buildAuthorizationUrl(
+      tenantId,
+      profileId,
+      params.provider
+    );
     return sendSuccess(reply, result, 200);
   }
 
