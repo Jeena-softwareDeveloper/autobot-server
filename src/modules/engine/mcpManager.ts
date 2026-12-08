@@ -222,9 +222,10 @@ export class McpManagerService {
     const conn = await createConnectedClient(server);
     try {
       const result = await conn.client.listTools();
-      const tools: McpToolSchema[] = (result.tools ?? []).map((t) => ({
-        name: t.name,
-        description: t.description ?? `MCP tool ${t.name}`,
+      const tools: McpToolSchema[] = (result.tools ?? []).map(
+        (t: { name: string; description?: string | null; inputSchema?: unknown }) => ({
+          name: t.name,
+          description: t.description ?? `MCP tool ${t.name}`,
         inputSchema:
           t.inputSchema && typeof t.inputSchema === 'object'
             ? (t.inputSchema as unknown as Record<string, unknown>)

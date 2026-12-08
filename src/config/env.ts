@@ -36,6 +36,8 @@ const envSchema = z.object({
   INVOICE_STORAGE_DIR: z.string().min(1).default('./storage/invoices'),
   SERVER_PUBLIC_BASE_URL: z.string().url().default('http://localhost:4000'),
   GOOGLE_CLIENT_ID: z.string().min(1).optional(),
+  GOOGLE_OAUTH_CLIENT_ID: z.string().min(1).optional(),
+  GOOGLE_CLIENT_SECRET: z.string().min(1).optional(),
   SMTP_HOST: z.string().min(1).optional(),
   SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(587),
   SMTP_SECURE: z.enum(['true', 'false']).optional(),

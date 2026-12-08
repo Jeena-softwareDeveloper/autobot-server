@@ -46,7 +46,25 @@ const META_FAMILY_KEYS = new Set([
   'whatsapp'
 ]);
 
-const GOOGLE_FAMILY_KEYS = new Set(['gmail', 'google_sheets', 'google_drive']);
+const GOOGLE_FAMILY_KEYS = new Set([
+  'gmail',
+  'google_sheets',
+  'google_drive',
+  'google-calendar',
+  'google-contacts',
+  'google-docs',
+  'google-forms',
+  'google-my-business',
+  'google-slides',
+  'google-tasks',
+  'google-ads',
+  'google-search-console',
+  'google-workspace',
+  'google-bigquery',
+  'google-cloud-storage',
+  'googlechat',
+  'youtube'
+]);
 
 let ensureTablesPromise: Promise<void> | null = null;
 
@@ -183,9 +201,10 @@ function resolveEnvPlatformFallback(appKey: string): {
     };
   }
   if (GOOGLE_FAMILY_KEYS.has(appKey)) {
+    const firstGoogleClientId = env.GOOGLE_CLIENT_ID?.split(',')[0]?.trim() || null;
     return {
-      clientId: env.GOOGLE_CLIENT_ID ?? null,
-      clientSecret: null
+      clientId: env.GOOGLE_OAUTH_CLIENT_ID ?? firstGoogleClientId,
+      clientSecret: env.GOOGLE_CLIENT_SECRET ?? null
     };
   }
   return { clientId: null, clientSecret: null };
@@ -860,7 +879,10 @@ export class UniversalIntegrationsService {
     const state = signState({
       tenantId,
       profileId,
-      appKey: piece.appKey
+      appKey: piece.appKey,
+      ...(piece.appKey === 'whatsapp' && env.META_WA_REDIRECT_URI
+        ? { provider: 'WHATSAPP_CLOUD', legacyProvider: OAuthProvider.WHATSAPP_CLOUD }
+        : {})
     } satisfies GenericOAuthStatePayload);
 
     const params = new URLSearchParams({
