@@ -329,7 +329,7 @@ export class TenantService {
       state: tenant?.state ?? '',
       businessPhone: tenant?.businessPhone ?? '',
       currencyCode: tenant?.currencyCode ?? 'INR',
-      preferredLanguage: profile?.preferredLanguage ?? 'en',
+      preferredLanguage: profile?.preferredLanguage ?? 'auto',
       businessAddress: tenant?.businessAddress ?? '',
       gstin: tenant?.gstin ?? '',
       upiId: tenant?.upiId ?? '',
@@ -477,7 +477,7 @@ export class TenantService {
       await tx.botConfig.create({
         data: {
           tenantId: created.id,
-          aiSystemTone: 'professional_english',
+          aiSystemTone: 'auto_match',
           updatedByProfileId: profileId
         }
       });
@@ -514,11 +514,11 @@ export class TenantService {
     const targetTenantId = await this.resolveOnboardingTenantId(profileId, headerTenantId);
 
     const aiTone =
-      input.preferredLanguage === 'ta'
-        ? 'professional_tamil_english'
-        : input.preferredLanguage === 'hi'
-          ? 'professional_hindi_english'
-          : 'professional_english';
+      input.preferredLanguage === 'en'
+        ? 'formal_english'
+        : input.preferredLanguage === 'ta' || input.preferredLanguage === 'hi'
+          ? 'friendly_local'
+          : 'auto_match';
 
     const resolvedAddress =
       input.businessAddress?.trim() ||
@@ -674,11 +674,13 @@ export class TenantService {
     input: PolishBusinessDetailsInput;
   }): Promise<{ polishedText: string }> {
     const languageLabel =
-      params.input.preferredLanguage === 'ta'
-        ? 'clear Tamil/Tanglish or natural Indian English'
-        : params.input.preferredLanguage === 'hi'
-          ? 'clear Hinglish or natural Indian English'
-          : 'clear Indian Business English';
+      params.input.preferredLanguage === 'auto'
+        ? 'the same language used in rawText (English, Tamil, Tanglish, Hindi, or regional Indian language)'
+        : params.input.preferredLanguage === 'ta'
+          ? 'clear Tamil/Tanglish or natural Indian English'
+          : params.input.preferredLanguage === 'hi'
+            ? 'clear Hinglish or natural Indian English'
+            : 'clear Indian Business English';
 
     const systemPrompt = [
       'You clean up raw voice-dictated business notes for an Indian SMB CRM.',

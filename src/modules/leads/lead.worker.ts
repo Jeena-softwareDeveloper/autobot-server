@@ -195,8 +195,8 @@ export async function processOutreachLeadsJobs(
       tenantContext.skills.find((item) => item.skillKey === 'leadOutreach') ??
       tenantContext.skills.find((item) => item.skillKey === 'hotLeads');
     const aiSystemTone =
-      tenantContext.botConfig?.aiSystemTone ?? 'professional_tamil_english';
-    const preferredLanguage = tenantContext.owner.preferredLanguage ?? 'en';
+      tenantContext.botConfig?.aiSystemTone ?? 'auto_match';
+    const preferredLanguage = tenantContext.owner.preferredLanguage ?? 'auto';
 
     for (let i = 0; i < leads.length; i += 1) {
       const lead = leads[i];

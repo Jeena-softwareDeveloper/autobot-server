@@ -101,7 +101,7 @@ export const tenantOnboardingBodySchema = z.object({
       message: 'Business phone must contain at least 7 digits'
     })
     .optional(),
-  preferredLanguage: z.enum(['ta', 'en', 'hi', 'te', 'kn', 'ml']).default('en'),
+  preferredLanguage: z.enum(['auto', 'ta', 'en', 'hi', 'te', 'kn', 'ml']).default('auto'),
   currencyCode: z.string().trim().min(3).max(8).default('INR'),
   gstin: z.string().trim().toUpperCase().max(32).optional(),
   businessAddress: z.string().trim().min(3).max(500).optional(),
@@ -135,7 +135,7 @@ export const onboardingDraftBodySchema = z.object({
   state: z.string().max(100).optional(),
   businessPhone: z.string().max(30).optional(),
   currencyCode: z.string().max(8).optional(),
-  preferredLanguage: z.enum(['ta', 'en', 'hi', 'te', 'kn', 'ml']).optional(),
+  preferredLanguage: z.enum(['auto', 'ta', 'en', 'hi', 'te', 'kn', 'ml']).optional(),
   gstin: z.string().max(32).optional(),
   businessAddress: z.string().max(500).optional(),
   upiId: z.string().max(120).optional(),
@@ -150,7 +150,7 @@ export const polishBusinessDetailsBodySchema = z.object({
   businessName: z.string().trim().min(1).max(160).optional(),
   industry: z.string().trim().min(1).max(100).optional(),
   rawText: z.string().trim().min(4).max(3000),
-  preferredLanguage: z.enum(['ta', 'en', 'hi', 'te', 'kn', 'ml']).default('en')
+  preferredLanguage: z.enum(['auto', 'ta', 'en', 'hi', 'te', 'kn', 'ml']).default('auto')
 });
 
 export const createMetaAdCampaignBodySchema = z.object({

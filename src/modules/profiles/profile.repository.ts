@@ -31,7 +31,10 @@ export class ProfileRepository {
                 businessName: true,
                 gstin: true,
                 businessAddress: true,
+                city: true,
+                state: true,
                 businessCategory: true,
+                businessDetails: true,
                 planStatus: true,
                 createdAt: true,
                 owner: {

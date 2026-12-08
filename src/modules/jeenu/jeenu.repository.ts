@@ -202,7 +202,7 @@ export class JeenuRepository {
         upiId: tenant.upiId,
         upiPayeeName: tenant.upiPayeeName
       },
-      preferredLanguage: actorProfile?.preferredLanguage ?? tenant.owner.preferredLanguage ?? 'en',
+      preferredLanguage: actorProfile?.preferredLanguage ?? tenant.owner.preferredLanguage ?? 'auto',
       userName: actorProfile?.fullName ?? tenant.owner.fullName ?? 'Owner',
       enabledSkills,
       allSkillFlags,

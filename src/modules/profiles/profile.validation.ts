@@ -5,7 +5,7 @@ export const updateProfileBodySchema = z
     fullName: z.string().trim().min(1).max(120).optional(),
     email: z.string().trim().email().max(254).nullable().optional(),
     avatarUrl: z.string().trim().url().max(2048).nullable().optional(),
-    preferredLanguage: z.enum(['ta', 'en', 'hi', 'te', 'kn', 'ml']).optional(),
+    preferredLanguage: z.enum(['auto', 'ta', 'en', 'hi', 'te', 'kn', 'ml']).optional(),
     preferredTheme: z.enum(['system', 'light', 'dark']).optional()
   })
   .refine(

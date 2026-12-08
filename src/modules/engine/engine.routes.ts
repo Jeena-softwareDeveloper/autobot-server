@@ -22,6 +22,10 @@ const connectAppBodySchema = z
   })
   .optional();
 
+const setAppActiveBodySchema = z.object({
+  active: z.boolean()
+});
+
 const callbackQuerySchema = z.object({
   code: z.string().min(1).optional(),
   state: z.string().min(10),
@@ -147,6 +151,32 @@ export async function integrationRoutes(app: FastifyInstance): Promise<void> {
           params.appKey,
           params.actionKey,
           body
+        );
+        return sendSuccess(reply, result, 200);
+      }
+    );
+
+    authed.patch(
+      '/:appKey/active',
+      {
+        preHandler: [
+          validateRequest({
+            params: appKeyParamsSchema,
+            body: setAppActiveBodySchema
+          })
+        ]
+      },
+      async (request, reply) => {
+        const tenantId = request.tenant?.tenantId;
+        if (!tenantId) {
+          throw AppError.forbidden('Tenant context required', 'TENANT_CONTEXT_REQUIRED');
+        }
+        const params = request.params as z.infer<typeof appKeyParamsSchema>;
+        const body = request.body as z.infer<typeof setAppActiveBodySchema>;
+        const result = await universalIntegrations.setAppSkillActive(
+          tenantId,
+          params.appKey,
+          body.active
         );
         return sendSuccess(reply, result, 200);
       }
@@ -318,6 +348,32 @@ export async function automationRoutes(app: FastifyInstance): Promise<void> {
         const body = request.body as z.infer<typeof toggleAutomationBodySchema>;
         const updated = await automationEngine.toggleRule(tenantId, params.id, body?.isActive);
         return sendSuccess(reply, updated, 200);
+      }
+    );
+
+    authed.patch(
+      '/:appKey/active',
+      {
+        preHandler: [
+          validateRequest({
+            params: appKeyParamsSchema,
+            body: setAppActiveBodySchema
+          })
+        ]
+      },
+      async (request, reply) => {
+        const tenantId = request.tenant?.tenantId;
+        if (!tenantId) {
+          throw AppError.forbidden('Tenant context required', 'TENANT_CONTEXT_REQUIRED');
+        }
+        const params = request.params as z.infer<typeof appKeyParamsSchema>;
+        const body = request.body as z.infer<typeof setAppActiveBodySchema>;
+        const result = await universalIntegrations.setAppSkillActive(
+          tenantId,
+          params.appKey,
+          body.active
+        );
+        return sendSuccess(reply, result, 200);
       }
     );
 

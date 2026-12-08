@@ -203,6 +203,7 @@ function normalizeUnifiedPieceMetadata(entry: ResolvedCatalogPiece) {
       appKey: p.appKey,
       displayName: p.displayName,
       description: p.description,
+      logoUrl: compiledTwin?.logoUrl ?? null,
       category: p.category,
       authType: p.authType as string,
       authUrl: p.authUrl ?? null,
@@ -229,6 +230,7 @@ function normalizeUnifiedPieceMetadata(entry: ResolvedCatalogPiece) {
     appKey: m.appKey,
     displayName: m.displayName,
     description: m.description,
+    logoUrl: m.logoUrl ?? null,
     category: mapActivepiecesCategory(m.categories),
     authType: m.auth.authType,
     authUrl: m.auth.authUrl ?? null,
@@ -700,6 +702,13 @@ export class UniversalIntegrationsService {
 
       const vaultRow = tenantMap.get(piece.appKey);
       const connected = vaultRow?.status === OAuthStatus.CONNECTED;
+      const vaultMeta =
+        vaultRow?.metadataJson &&
+        typeof vaultRow.metadataJson === 'object' &&
+        !Array.isArray(vaultRow.metadataJson)
+          ? (vaultRow.metadataJson as Record<string, unknown>)
+          : {};
+      const skillEnabled = connected ? vaultMeta['skillEnabled'] !== false : false;
       const externalAccountId = vaultRow?.externalAccountId ?? null;
       const accountLabel = vaultRow?.accountLabel ?? null;
       const updatedAt = vaultRow?.updatedAt ?? null;
@@ -708,11 +717,13 @@ export class UniversalIntegrationsService {
         appKey: piece.appKey,
         displayName: providerCfg?.displayName ?? piece.displayName,
         description: piece.description,
+        logoUrl: piece.logoUrl,
         category: piece.category,
         authType: piece.authType,
         isEnabled: providerCfg ? providerCfg.isEnabled : true,
         hasPlatformCredentials,
         connected,
+        skillEnabled,
         externalAccountId,
         accountLabel,
         credentialFields: piece.credentialFields,
@@ -1323,6 +1334,60 @@ export class UniversalIntegrationsService {
 
     invalidateOAuthCache(tenantId);
     return { disconnected: true };
+  }
+
+  async setAppSkillActive(
+    tenantId: string,
+    appKey: string,
+    active: boolean
+  ): Promise<{ appKey: string; active: boolean }> {
+    await ensureEngineTablesOnce();
+    const resolved = this.resolvePiece(appKey);
+    if (!resolved) {
+      throw AppError.notFound(`Unknown integration app: ${appKey}`, 'UNKNOWN_INTEGRATION');
+    }
+    const piece = normalizeUnifiedPieceMetadata(resolved);
+
+    let row = await prisma.tenantIntegration.findUnique({
+      where: {
+        tenantId_appKey: { tenantId, appKey: piece.appKey }
+      }
+    });
+
+    if (!row || row.status !== OAuthStatus.CONNECTED) {
+      await this.syncLegacyOAuthVault(tenantId);
+      row = await prisma.tenantIntegration.findUnique({
+        where: {
+          tenantId_appKey: { tenantId, appKey: piece.appKey }
+        }
+      });
+    }
+
+    if (!row || row.status !== OAuthStatus.CONNECTED) {
+      throw AppError.notFound(
+        `${piece.displayName} is not connected`,
+        'INTEGRATION_NOT_CONNECTED'
+      );
+    }
+
+    const existingMeta =
+      row.metadataJson &&
+      typeof row.metadataJson === 'object' &&
+      !Array.isArray(row.metadataJson)
+        ? (row.metadataJson as Record<string, unknown>)
+        : {};
+
+    await prisma.tenantIntegration.update({
+      where: { id: row.id },
+      data: {
+        metadataJson: {
+          ...existingMeta,
+          skillEnabled: active
+        } as Prisma.InputJsonValue
+      }
+    });
+
+    return { appKey: piece.appKey, active };
   }
 
   async disconnectLegacyOAuth(

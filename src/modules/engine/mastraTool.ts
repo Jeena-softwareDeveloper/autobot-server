@@ -20,7 +20,9 @@ export interface AgentUiWidget {
     | 'META_AD_PREVIEW'
     | 'SOCIAL_POST_PREVIEW'
     | 'CONNECT_APP'
-    | 'ACTION_IDEAS';
+    | 'ACTION_IDEAS'
+    | 'TASK_MENU'
+    | 'GUIDED_QUESTIONS';
   data: Record<string, unknown>;
 }
 

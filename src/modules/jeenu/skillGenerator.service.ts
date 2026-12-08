@@ -112,14 +112,16 @@ function buildDeterministicFallbackSkills(
 ): GeneratedSkillsMap {
   const detailsSummary =
     input.businessDetails?.trim() || `${input.industry} products and services`;
-  const language = input.preferredLanguage ?? 'en';
+  const language = input.preferredLanguage ?? 'auto';
   const currency = input.currencyCode ?? 'INR';
   const languageTone =
     language === 'ta'
       ? 'Warm Tamil + English business tone'
       : language === 'hi'
         ? 'Polite Hindi + English business tone'
-        : 'Clear professional Indian business English';
+        : language === 'en'
+          ? 'Clear professional Indian business English'
+          : "the customer's own spoken or written language";
 
   return {
     draftInvoice: {
@@ -200,7 +202,7 @@ async function generateSkillsViaDeepSeek(
     businessName: input.businessName,
     industry: input.industry,
     businessDetails: input.businessDetails ?? '',
-    preferredLanguage: input.preferredLanguage ?? 'en',
+    preferredLanguage: input.preferredLanguage ?? 'auto',
     currencyCode: input.currencyCode ?? 'INR'
   });
 

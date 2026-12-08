@@ -99,6 +99,115 @@ async function savePendingAction(params: {
   return row.id;
 }
 
+function buildMetaAdSetupQuestionsWidget(
+  businessName: string,
+  city?: string | null
+): AgentUiWidget {
+  return {
+    type: 'GUIDED_QUESTIONS',
+    data: {
+      workflowKey: 'meta_ads_create',
+      title: 'Meta Ad Campaign Setup',
+      subtitle: `Fill these quick details so Jeenu can prepare your Meta Ad for ${businessName}`,
+      submitLabel: 'Create Meta Ad Preview',
+      questions: [
+        {
+          id: 'objective',
+          label: 'Ad Goal',
+          type: 'choice',
+          required: true,
+          defaultValue: 'OUTCOME_ENGAGEMENT',
+          options: [
+            { label: 'WhatsApp Chats', value: 'OUTCOME_ENGAGEMENT' },
+            { label: 'Calls & Shop Visits', value: 'OUTCOME_TRAFFIC' },
+            { label: 'Lead Form Inquiries', value: 'OUTCOME_LEADS' },
+            { label: 'Local Brand Reach', value: 'OUTCOME_AWARENESS' }
+          ]
+        },
+        {
+          id: 'dailyBudgetInr',
+          label: 'Daily Budget (₹)',
+          type: 'choice',
+          allowCustom: true,
+          required: true,
+          defaultValue: '500',
+          placeholder: 'e.g. 500',
+          options: [
+            { label: '₹200 / day', value: '200' },
+            { label: '₹500 / day', value: '500' },
+            { label: '₹1,000 / day', value: '1000' },
+            { label: '₹2,000 / day', value: '2000' }
+          ]
+        },
+        {
+          id: 'city',
+          label: 'Target City / Area',
+          type: 'text',
+          required: true,
+          defaultValue: city?.trim() || '',
+          placeholder: 'e.g. Erode - 5 km radius'
+        },
+        {
+          id: 'offerFocus',
+          label: 'Offer / Service Highlight',
+          type: 'text',
+          required: true,
+          placeholder: 'e.g. 24x7 Tyre puncture repair & tube change in 10 mins'
+        }
+      ]
+    }
+  };
+}
+
+function parseSubmittedMetaAdAnswers(message: string): {
+  objective?: 'OUTCOME_TRAFFIC' | 'OUTCOME_ENGAGEMENT' | 'OUTCOME_LEADS' | 'OUTCOME_AWARENESS';
+  dailyBudgetInr?: number;
+  city?: string;
+  primaryText?: string;
+} {
+  const objectiveMatch = /\(objective\):\s*[^\n]*?\b(OUTCOME_ENGAGEMENT|OUTCOME_TRAFFIC|OUTCOME_LEADS|OUTCOME_AWARENESS)\b/i.exec(
+    message
+  );
+  const budgetMatch = /\(dailyBudgetInr\):\s*[^\d\n]*(\d+)/i.exec(message);
+  const cityMatch = /\(city\):\s*([^\n]+)/i.exec(message);
+  const offerMatch = /\(offerFocus\):\s*([^\n]+)/i.exec(message);
+
+  return {
+    ...(objectiveMatch?.[1]
+      ? {
+          objective: objectiveMatch[1].toUpperCase() as
+            | 'OUTCOME_TRAFFIC'
+            | 'OUTCOME_ENGAGEMENT'
+            | 'OUTCOME_LEADS'
+            | 'OUTCOME_AWARENESS'
+        }
+      : {}),
+    ...(budgetMatch?.[1] ? { dailyBudgetInr: Number(budgetMatch[1]) } : {}),
+    ...(cityMatch?.[1]?.trim() ? { city: cityMatch[1].trim() } : {}),
+    ...(offerMatch?.[1]?.trim() ? { primaryText: offerMatch[1].trim() } : {})
+  };
+}
+
+function describeLanguageInstruction(preferredLanguage?: string): string {
+  switch (preferredLanguage) {
+    case 'en':
+      return 'English (clear Indian business English)';
+    case 'ta':
+      return 'Tamil (or Tamil + English when appropriate)';
+    case 'hi':
+      return 'Hindi (or Hinglish when appropriate)';
+    case 'te':
+      return 'Telugu';
+    case 'kn':
+      return 'Kannada';
+    case 'ml':
+      return 'Malayalam';
+    case 'auto':
+    default:
+      return 'Auto-match (detect and reply in the exact language and script the user uses)';
+  }
+}
+
 async function generateGrowthActionIdeas(
   ctx: AgentToolContext,
   focusTopic: string,
@@ -116,7 +225,7 @@ async function generateGrowthActionIdeas(
   try {
     return await askDeepSeekJson({
       systemPrompt: [
-        `You are Jeenu, a proactive Indian SMB Growth & Operations Agent for "${ctx.businessName}" (Industry: ${ctx.industry}, City: ${ctx.city ?? 'India'}, Language: ${ctx.preferredLanguage}).`,
+        `You are Jeenu, a proactive Indian SMB Growth & Operations Agent for "${ctx.businessName}" (Industry: ${ctx.industry}, City: ${ctx.city ?? 'India'}, Language mode: ${describeLanguageInstruction(ctx.preferredLanguage)}).`,
         'Use the loaded marketing playbooks below to propose 3-4 immediately executable revenue ideas tailored to this business.',
         'Each idea MUST include a concise actionPrompt the user can tap or say next to execute it (for example: "Create a Rs 500/day Meta Ad", "Find 20 wholesale buyers", "Send WhatsApp offer to customers", "Create GST invoice").',
         'Match the user language/tone naturally in summary and descriptions.',
@@ -288,11 +397,16 @@ function buildCoreTools(
         billText: z.string().trim().min(3).describe('Customer name, items, quantity, and prices')
       }),
       execute: async (input, ctx) => {
-        const voiceLang: 'ta' | 'en' = ctx.preferredLanguage === 'ta' ? 'ta' : 'en';
+        const voiceLang: 'ta' | 'en' | undefined =
+          ctx.preferredLanguage === 'ta'
+            ? 'ta'
+            : ctx.preferredLanguage === 'en'
+              ? 'en'
+              : undefined;
         const draft = await billingService.parseVoiceToInvoice(ctx.tenantId, {
           mode: 'text',
           textTranscript: String(input['billText']),
-          language: voiceLang
+          ...(voiceLang ? { language: voiceLang } : {})
         });
         if (!draft.items || draft.items.length === 0) {
           return {
@@ -522,6 +636,57 @@ function buildCoreTools(
     }),
 
     createTool({
+      id: 'ask_user_questions',
+      description:
+        'Open an interactive Question Modal in the mobile app to collect missing inputs (choice presets, numbers, text fields) before executing a multi-step action like Meta Ads, Lead Discovery, or Invoice drafting.',
+      inputSchema: z.object({
+        workflowKey: z.string().trim().min(2).max(60),
+        title: z.string().trim().min(2).max(80),
+        subtitle: z.string().trim().max(200).optional(),
+        submitLabel: z.string().trim().max(40).optional(),
+        questions: z
+          .array(
+            z.object({
+              id: z.string().trim().min(1).max(40),
+              label: z.string().trim().min(2).max(80),
+              type: z.enum(['choice', 'text', 'number']),
+              required: z.boolean().optional(),
+              placeholder: z.string().trim().max(120).optional(),
+              defaultValue: z.string().trim().max(200).optional(),
+              allowCustom: z.boolean().optional(),
+              options: z
+                .array(
+                  z.object({
+                    label: z.string().trim().min(1).max(60),
+                    value: z.string().trim().min(1).max(80)
+                  })
+                )
+                .optional()
+            })
+          )
+          .min(1)
+          .max(6)
+      }),
+      execute: async (input) => {
+        return {
+          summary: `Opened setup questions for ${String(input['title'])}.`,
+          terminateLoop: true,
+          uiWidget: {
+            type: 'GUIDED_QUESTIONS',
+            data: {
+              workflowKey: String(input['workflowKey']),
+              title: String(input['title']),
+              subtitle: typeof input['subtitle'] === 'string' ? input['subtitle'] : undefined,
+              submitLabel:
+                typeof input['submitLabel'] === 'string' ? input['submitLabel'] : 'Continue',
+              questions: input['questions']
+            }
+          }
+        };
+      }
+    }),
+
+    createTool({
       id: 'discover_app_integration',
       description:
         'Check connection status of an external app (meta_ads, facebook_pages, facebook_leads, instagram_business, whatsapp, gmail, google_sheets, google_drive, shopify, hubspot, slack, telegram_bot) and return a 1-tap Connect App card if not connected yet.',
@@ -645,7 +810,7 @@ function buildCoreTools(
   let injectedDynamicCount = 0;
 
   for (const appEntry of catalog) {
-    if (!appEntry.connected) {
+    if (!appEntry.connected || !appEntry.skillEnabled) {
       continue;
     }
     const piece = getEnginePiece(appEntry.appKey);
@@ -891,6 +1056,70 @@ export class AgentOrchestrator {
       preferredLanguage: context.preferredLanguage
     };
 
+    const trimmedGreeting = message.trim().toLowerCase();
+    const isSimpleGreetingOrMenu =
+      /^(hi+|hello+|hey+|hlo+|vanakkam|vannakkam|namaste|namaskaram|good\s*(morning|afternoon|evening)|help|menu|start|options|what\s+can\s+you\s+do|enna\s+pannalam\??)[!.?\s]*$/i.test(
+        trimmedGreeting
+      );
+
+    if (isSimpleGreetingOrMenu) {
+      const isTamilGreeting = /\b(vanakkam|vannakkam|enna)\b/i.test(trimmedGreeting);
+      const isHindiGreeting = /\b(namaste|namaskaram)\b/i.test(trimmedGreeting);
+      const greetingText = isTamilGreeting
+        ? `Vanakkam! I'm Jeenu, your business agent for ${context.tenant.businessName}. Pick a task to start:`
+        : isHindiGreeting
+          ? `Namaste! I'm Jeenu, your business agent for ${context.tenant.businessName}. Pick a task to start:`
+          : `Hi! I'm Jeenu, your business agent for ${context.tenant.businessName}. Pick a task to start:`;
+
+      return {
+        intent: 'GENERAL_CHAT',
+        replyText: greetingText,
+        uiWidget: {
+          type: 'TASK_MENU',
+          data: {
+            tasks: [
+              {
+                key: 'billing',
+                title: 'Billing',
+                subtitle: 'Draft a GST invoice from items and price',
+                prompt: 'Create a GST invoice',
+                icon: 'receipt'
+              },
+              {
+                key: 'dues',
+                title: 'Dues',
+                subtitle: 'See pending payments and send UPI reminders',
+                prompt: 'Show pending overdue dues',
+                icon: 'wallet'
+              },
+              {
+                key: 'leads',
+                title: 'Leads',
+                subtitle: "Save a customer's number or find local leads",
+                prompt: 'Show my hot leads',
+                icon: 'users'
+              },
+              {
+                key: 'daily_brief',
+                title: 'Daily brief',
+                subtitle: "Today's leads, billed, collected, and overdue",
+                prompt: 'dashboard',
+                icon: 'chart'
+              },
+              {
+                key: 'growth_ideas',
+                title: 'Growth ideas',
+                subtitle: 'Tailored marketing ideas for your shop',
+                prompt: `Suggest growth ideas for ${context.tenant.businessName}`,
+                icon: 'rocket'
+              }
+            ],
+            footerHint: "Or type `dashboard` to pull today's numbers."
+          }
+        }
+      };
+    }
+
     const phoneRegexMatch = /(?:\+?91[\s-]?)?([6-9]\d{4}[\s-]?\d{5})/.exec(message);
     if (
       phoneRegexMatch &&
@@ -916,6 +1145,88 @@ export class AgentOrchestrator {
           }
         };
       }
+    }
+
+    const isSubmittedAnswers = message.startsWith('[Submitted Answers');
+    const isMetaAdRequest =
+      !isSubmittedAnswers &&
+      /\b(meta\s*ads?|facebook\s*ads?|fb\s*ads?|instagram\s*ads?|run\s+an?\s+ad|create\s+an?\s+ad)\b/i.test(
+        message
+      ) &&
+      !/\b(list|show|view|status|pause)\s+(all\s+)?(meta\s*)?(ads?|campaigns?)\b/i.test(message);
+
+    if (isMetaAdRequest) {
+      const metaEntry = catalog.find((c) => c.appKey === 'meta_ads');
+      if (metaEntry && !metaEntry.connected) {
+        return {
+          intent: 'CONNECT_APP',
+          replyText: `First connect your Meta Ads account below. Right after connecting, I'll ask for your ad goal, daily budget, and offer to build your campaign for ${context.tenant.businessName}.`,
+          uiWidget: {
+            type: 'CONNECT_APP',
+            data: {
+              appKey: metaEntry.appKey,
+              displayName: metaEntry.displayName,
+              description: metaEntry.description,
+              authType: metaEntry.authType,
+              hasPlatformCredentials: metaEntry.hasPlatformCredentials,
+              requestedGoal: message,
+              connectEndpoint: `/api/v1/integrations/${metaEntry.appKey}/connect`
+            }
+          }
+        };
+      }
+
+      const hasExplicitBudget =
+        /(?:₹|rs\.?|inr|budget)\s*\d{2,6}|\b\d{3,6}\s*(?:\/\s*day|per\s*day|daily)\b/i.test(
+          message
+        );
+      if (metaEntry?.connected && !hasExplicitBudget) {
+        return {
+          intent: 'ASK_QUESTIONS',
+          replyText: `Let's set up your Meta Ad for ${context.tenant.businessName}. Please answer these quick questions to prepare your live preview:`,
+          uiWidget: buildMetaAdSetupQuestionsWidget(
+            context.tenant.businessName,
+            context.tenant.city
+          )
+        };
+      }
+    }
+
+    if (message.startsWith('[Submitted Answers · meta_ads_create]')) {
+      const parsed = parseSubmittedMetaAdAnswers(message);
+      const draftResult = await metaAdsService.createMetaAdCampaign(context.tenant.id, {
+        ...parsed,
+        activateImmediately: false
+      });
+      const pendingActionId = draftResult.campaignId
+        ? await savePendingAction({
+            tenantId: context.tenant.id,
+            profileId: input.profileId,
+            appKey: 'meta_ads',
+            actionKey: 'toggle_campaign_status',
+            previewType: 'META_AD_PREVIEW',
+            payload: {
+              campaignId: draftResult.campaignId,
+              status: 'ACTIVE'
+            }
+          })
+        : null;
+
+      return {
+        intent: 'CREATE_META_AD',
+        replyText:
+          draftResult.mode === 'CREATED'
+            ? `Prepared your paused Meta Ad draft "${draftResult.draft.campaignName}" (₹${draftResult.draft.dailyBudgetInr}/day in ${draftResult.draft.city}). Tap Launch Live below to activate it.`
+            : draftResult.note ?? 'Meta Ad preview prepared below.',
+        uiWidget: {
+          type: 'META_AD_CAMPAIGN',
+          data: {
+            result: draftResult,
+            pendingActionId,
+            previewType: 'META_AD_PREVIEW'
+          }
+        }
+      };
     }
 
     const tools = buildCoreTools(context, catalog, activeSkills, mcpTools, message);
@@ -953,16 +1264,35 @@ export class AgentOrchestrator {
       .map((s) => `### Playbook: ${s.name}\n${s.content.slice(0, 1600)}`)
       .join('\n\n');
 
+    const languageDirective =
+      !context.preferredLanguage || context.preferredLanguage === 'auto'
+        ? '- CRITICAL LANGUAGE RULE: Detect the language and script the user is speaking/writing in (English, Tamil, Tanglish, Hindi, Telugu, Kannada, Malayalam, etc.) and ALWAYS reply in that exact same language and style.'
+        : `- CRITICAL LANGUAGE RULE: Reply primarily in ${describeLanguageInstruction(context.preferredLanguage)}, while naturally understanding any language the user writes.`;
+
+    const tenantSkillsSummary =
+      context.enabledSkills.length > 0
+        ? [
+            'Tenant Shop-Specific Skills:',
+            ...context.enabledSkills
+              .filter((s) => Boolean(s.customPrompt))
+              .map((s) => `- ${s.skillKey}: ${s.customPrompt}`)
+          ].join('\n')
+        : '';
+
     const systemPrompt = [
-      `You are Jeenu, an autonomous, action-executing AI Business Agent for "${context.tenant.businessName}" (Industry: ${context.tenant.businessCategory}, City: ${context.tenant.city ?? 'India'}, Preferred Language: ${context.preferredLanguage}).`,
+      `You are Jeenu, an autonomous, action-executing AI Business Agent for "${context.tenant.businessName}" (Industry: ${context.tenant.businessCategory}, City: ${context.tenant.city ?? 'India'}, Language Preference: ${describeLanguageInstruction(context.preferredLanguage)}).`,
       context.tenant.businessDetails ? `Business profile: ${context.tenant.businessDetails}` : '',
       '',
       'IMPORTANT AGENT RULES:',
       '- You ARE an autonomous execution agent, NOT a passive chatbot. Always use your tools when the user asks you to perform a business task or asks for growth ideas.',
-      '- Reply naturally in the same language/style the user uses (Tanglish, Tamil, Hindi, or Indian English).',
+      '- Clarifying questions rule: If key inputs are missing for any action (Meta Ads, Lead Discovery, GST Invoice, WhatsApp Outreach, or Connected App automation), call `ask_user_questions` so the mobile app opens an interactive Question Modal instead of asking bulleted questions in plain chat text.',
+      '- Formatting rule: NEVER output raw Markdown syntax such as **bold**, ### headings, or emoji bullet lists (- 📄 **Billing**). Write clean plain sentences without asterisks.',
+      languageDirective,
       '- If the user asks to automate or use an app that is NOT CONNECTED below (for example Meta Ads, Instagram, Facebook Pages, Gmail, Google Sheets, Shopify, HubSpot, Slack, Telegram), call `discover_app_integration` with that appKey immediately so the user gets a 1-tap Connect App card.',
       '- If the user asks what they can do to grow their shop/business (e.g. "I run a maligai kadai, enna pannalam?"), call `suggest_growth_action_ideas` to deliver tailored ideas + 1-tap action cards.',
       '- Never fabricate numbers, invoices, or campaign IDs outside tool outputs.',
+      '',
+      tenantSkillsSummary,
       '',
       'Tenant App Integrations Status:',
       connectedSummary,
@@ -1092,8 +1422,12 @@ export class AgentOrchestrator {
         }
 
         if (shouldTerminate) {
+          const finalizeLangInstruction =
+            !context.preferredLanguage || context.preferredLanguage === 'auto'
+              ? `Reply in the exact same language and style as User asked ("${message}")`
+              : `Reply in ${describeLanguageInstruction(context.preferredLanguage)}`;
           const summaryReply = await askDeepSeekText({
-            systemPrompt: `You are Jeenu, an autonomous AI business operator for ${context.tenant.businessName}. Reply in ${context.preferredLanguage} in 1-2 short friendly sentences. NEVER output XML, DSML, JSON, or tool-call tags. Base your reply only on the completed action result.`,
+            systemPrompt: `You are Jeenu, an autonomous AI business operator for ${context.tenant.businessName}. ${finalizeLangInstruction} in 1-2 short friendly sentences. NEVER output XML, DSML, JSON, or tool-call tags. Base your reply only on the completed action result.`,
             userPrompt: `User asked: "${message}"\nCompleted result: ${lastToolSummary}\nWrite a concise closing message introducing the interactive card shown below.`,
             temperature: 0.25,
             maxTokens: 180,
@@ -1162,6 +1496,7 @@ export class AgentOrchestrator {
       meta_ads__list_campaigns: 'LIST_META_ADS',
       suggest_growth_action_ideas: 'ACTION_IDEAS',
       discover_app_integration: 'CONNECT_APP',
+      ask_user_questions: 'ASK_QUESTIONS',
       update_tenant_skill: 'UPDATE_SKILL'
     };
 

@@ -222,7 +222,13 @@ export class MetaAdsService {
       const generated = await askDeepSeekJson({
         systemPrompt: [
           `You create high-converting Meta (Facebook/Instagram) Ad copy for "${businessName}" (${industry}).`,
-          `Location focus: ${city}. Language style: ${tenant?.owner.preferredLanguage === 'ta' ? 'Tamil + English friendly' : 'Clear Indian business English'}.`,
+          `Location focus: ${city}. Language style: ${
+            tenant?.owner.preferredLanguage === 'ta'
+              ? 'Tamil + English friendly'
+              : tenant?.owner.preferredLanguage === 'hi'
+                ? 'Hindi + English friendly'
+                : 'Clear Indian business English (or match local audience language)'
+          }.`,
           tenant?.businessDetails ? `Business profile: ${tenant.businessDetails}` : '',
           'Return strictly valid JSON: {"campaignName": string, "headline": string (<=60 chars), "primaryText": string (2 concise sentences, clear CTA), "targetAudience": string}.'
         ]

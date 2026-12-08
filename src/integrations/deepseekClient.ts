@@ -97,16 +97,26 @@ const voiceInvoiceDraftSchema = z.object({
 export async function generateOutreachMessage(
   params: GenerateOutreachMessageParams
 ): Promise<{ messageText: string }> {
+  const lang = params.preferredLanguage ?? 'auto';
   const toneGuide =
     params.aiSystemTone === 'formal_english'
       ? 'Formal English (polite, crisp, respectful)'
       : params.aiSystemTone === 'friendly_local'
         ? 'Friendly Local (warm, approachable everyday Indian conversational style)'
-        : 'Tamil + English (warm natural Tanglish or Tamil + English mix as used in WhatsApp business chats)';
+        : params.aiSystemTone === 'professional_hindi_english'
+          ? 'Hindi + English (warm natural Hinglish or Hindi + English business chat style)'
+          : params.aiSystemTone === 'professional_tamil_english'
+            ? 'Tamil + English (warm natural Tanglish or Tamil + English mix)'
+            : 'Match the customer or lead language naturally; if no specific language cue exists in notes/context, use clear warm Indian business English';
+
+  const languageRule =
+    lang === 'auto'
+      ? `Language mode: Auto-match (use the language inferred from lead notes/city/context, otherwise clear Indian business English). Reply style: ${toneGuide}.`
+      : `Language preference: ${lang}. Reply style: ${toneGuide}.`;
 
   const systemPrompt = [
     `You are writing a first WhatsApp message on behalf of "${params.businessName}" (${params.businessCategory}).`,
-    `Language preference: ${params.preferredLanguage ?? 'en'}. Reply style: ${toneGuide}.`,
+    languageRule,
     params.businessDetails ? `About the business: ${params.businessDetails}.` : '',
     params.skillCustomPrompt ? `Special outreach rule: ${params.skillCustomPrompt}.` : '',
     'Write a short, natural, human-sounding WhatsApp message (2-3 sentences max).',
@@ -150,9 +160,20 @@ export async function generateOutreachMessage(
 export async function generateCloserReply(
   params: GenerateCloserReplyParams
 ): Promise<CloserReplyResult> {
+  const replyStyleInstruction =
+    params.aiSystemTone === 'formal_english'
+      ? 'Reply in polite, crisp Formal English.'
+      : params.aiSystemTone === 'friendly_local'
+        ? 'Adopt a warm Friendly Local style while matching the language of the customer message.'
+        : params.aiSystemTone === 'professional_hindi_english'
+          ? 'Reply in warm Hindi/Hinglish unless the customer clearly writes in another language, in which case match the customer language.'
+          : params.aiSystemTone === 'professional_tamil_english'
+            ? 'Reply in warm Tamil/English unless the customer clearly writes in another language, in which case match the customer language.'
+            : 'Auto-detect the language and script of latestCustomerMessage (English, Tamil, Tanglish, Hindi, Telugu, Kannada, Malayalam, etc.) and ALWAYS reply naturally in that exact same language and style.';
+
   const systemPrompt = [
     `You are Jeenu, the friendly and knowledgeable AI assistant for "${params.businessName}".`,
-    `Adopt conversational tone: ${params.aiSystemTone} (natural Tamil, English, or bilingual Tamil/English as appropriate).`,
+    replyStyleInstruction,
     'Never describe yourself as a generic AI language model; respond warmly and concisely like a trusted business teammate.',
     'Follow every rule and pricing guideline listed in activeSkills strictly.',
     'Apply conversion, objection-handling, and follow-up tactics from salesPlaybooks when relevant.',

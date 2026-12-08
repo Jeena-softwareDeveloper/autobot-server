@@ -133,7 +133,7 @@ model Profile {
   verifyCodeHash      String?
   verifyCodeExpiresAt DateTime?
   avatarUrl           String?
-  preferredLanguage   String       @default("ta")
+  preferredLanguage   String       @default("auto")
   preferredTheme      String       @default("light")
   platformRole        PlatformRole @default(USER)
   isActive            Boolean      @default(true)
@@ -314,7 +314,7 @@ model BotConfig {
   autoOutreachEnabled Boolean  @default(false)
   aiCloserEnabled     Boolean  @default(true)
   autoRecoveryEnabled Boolean  @default(false)
-  aiSystemTone        String   @default("professional_tamil_english")
+  aiSystemTone        String   @default("auto_match")
   reminderDaysBefore  Int      @default(2)
   updatedByProfileId  String   @db.Uuid
   updatedAt           DateTime @updatedAt
