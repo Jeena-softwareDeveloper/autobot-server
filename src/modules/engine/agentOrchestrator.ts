@@ -528,6 +528,212 @@ function buildZodObjectFromJsonSchema(
   return z.object(shape);
 }
 
+interface CapabilitySynonymGroup {
+  triggers: RegExp;
+  searchLabel: string;
+  priorityKeys: string[];
+  extraTerms: string[];
+}
+
+const CAPABILITY_SYNONYM_GROUPS: CapabilitySynonymGroup[] = [
+  {
+    triggers:
+      /\b(payment|payments|gateway|checkout|upi|collect payment|razorpay|stripe|cashfree|paypal|paytm|phonepe|instamojo|mollie|lemon|square)\b/i,
+    searchLabel: 'payment',
+    priorityKeys: [
+      'razorpay',
+      'cashfree-payments',
+      'stripe',
+      'mollie',
+      'lemon-squeezy',
+      'square',
+      'paypal',
+      'sardis'
+    ],
+    extraTerms: ['payment', 'payments', 'gateway', 'checkout', 'razorpay', 'stripe', 'cashfree']
+  },
+  {
+    triggers:
+      /\b(call|calls|calling|voice|phone|telephony|ivr|autocall|autocalls|vapi|bland|retell|famulor|kallabot|openmic|twilio|exotel|plivo|elevenlabs|aircall|krisp|telnyx)\b/i,
+    searchLabel: 'calling',
+    priorityKeys: [
+      'autocalls',
+      'vapi',
+      'bland-ai',
+      'retell-ai',
+      'famulor',
+      'kallabot-ai',
+      'openmic-ai',
+      'twilio',
+      'telnyx',
+      'krisp-call',
+      'aircall',
+      'elevenlabs'
+    ],
+    extraTerms: ['call', 'calls', 'calling', 'voice', 'phone', 'telephony', 'ai calling']
+  },
+  {
+    triggers:
+      /\b(email|emails|mail|smtp|newsletter|gmail|resend|sendgrid|mailgun|mailchimp|postmark|outlook)\b/i,
+    searchLabel: 'email',
+    priorityKeys: ['gmail', 'resend', 'sendgrid', 'mailgun', 'mailchimp', 'postmark', 'smtp'],
+    extraTerms: ['email', 'mail', 'smtp', 'newsletter', 'inbox']
+  },
+  {
+    triggers:
+      /\b(crm|pipeline|deals|salesforce|hubspot|zoho|pipedrive|freshsales|lead management)\b/i,
+    searchLabel: 'crm',
+    priorityKeys: [
+      'hubspot',
+      'bigin-by-zoho',
+      'zoho-crm',
+      'pipedrive',
+      'salesforce',
+      'freshsales'
+    ],
+    extraTerms: ['crm', 'pipeline', 'deals', 'contacts']
+  },
+  {
+    triggers: /\b(sheet|sheets|spreadsheet|excel|airtable|notion)\b/i,
+    searchLabel: 'sheets',
+    priorityKeys: ['google_sheets', 'airtable', 'notion'],
+    extraTerms: ['sheet', 'sheets', 'spreadsheet', 'database']
+  },
+  {
+    triggers: /\b(calendar|booking|appointment|schedule|meeting|calendly)\b/i,
+    searchLabel: 'calendar',
+    priorityKeys: ['calendly', 'google_calendar', 'cal-com'],
+    extraTerms: ['calendar', 'booking', 'appointment', 'scheduling']
+  },
+  {
+    triggers: /\b(ads|advertising|ad campaign|meta ads|google ads|facebook ads)\b/i,
+    searchLabel: 'ads',
+    priorityKeys: ['meta_ads', 'google_ads', 'facebook_leads', 'instagram_business'],
+    extraTerms: ['ads', 'advertising', 'campaign']
+  },
+  {
+    triggers: /\b(store|ecommerce|e-commerce|shopify|woocommerce|magento)\b/i,
+    searchLabel: 'ecommerce',
+    priorityKeys: ['shopify', 'woocommerce', 'magento'],
+    extraTerms: ['ecommerce', 'store', 'shop', 'orders']
+  }
+];
+
+const QUERY_STOP_WORDS = new Set([
+  'ai',
+  'app',
+  'apps',
+  'agent',
+  'agents',
+  'tool',
+  'tools',
+  'platform',
+  'service',
+  'services',
+  'integration',
+  'integrations',
+  'connect',
+  'setup',
+  'ready',
+  'want',
+  'need',
+  'use',
+  'best',
+  'for',
+  'the',
+  'and',
+  'with',
+  'oru',
+  'enaku',
+  'pannu'
+]);
+
+function detectCapabilityGroup(queryText: string): CapabilitySynonymGroup | null {
+  for (const group of CAPABILITY_SYNONYM_GROUPS) {
+    if (group.triggers.test(queryText)) {
+      return group;
+    }
+  }
+  return null;
+}
+
+function findMatchingConnectableApps(
+  catalog: Awaited<ReturnType<typeof universalIntegrations.listTenantCatalog>>,
+  rawQuery: string,
+  capabilityGroup: CapabilitySynonymGroup | null
+): {
+  matches: Awaited<ReturnType<typeof universalIntegrations.listTenantCatalog>>;
+  searchLabel: string;
+} {
+  const connectable = catalog.filter(
+    (c) => c.connected || (c.isEnabled && c.hasPlatformCredentials)
+  );
+  const queryLower = rawQuery.toLowerCase().trim();
+  const tokens = queryLower
+    .split(/[^a-z0-9]+/)
+    .filter((t) => t.length >= 2 && !QUERY_STOP_WORDS.has(t));
+
+  const priorityIndex = new Map<string, number>();
+  if (capabilityGroup) {
+    capabilityGroup.priorityKeys.forEach((key, idx) => {
+      priorityIndex.set(key.toLowerCase(), idx);
+      priorityIndex.set(key.toLowerCase().replace(/-/g, '_'), idx);
+    });
+  }
+
+  const scored: Array<{
+    item: (typeof catalog)[number];
+    score: number;
+  }> = [];
+
+  for (const item of connectable) {
+    const keyLower = item.appKey.toLowerCase();
+    const keyNorm = keyLower.replace(/-/g, '_');
+    const nameLower = item.displayName.toLowerCase();
+    const descLower = (item.description ?? '').toLowerCase();
+    const catLower = (item.category ?? '').toLowerCase();
+    const hay = `${keyLower} ${nameLower} ${catLower} ${descLower}`;
+
+    let score = 0;
+
+    const pIdx = priorityIndex.get(keyLower) ?? priorityIndex.get(keyNorm);
+    if (pIdx !== undefined && capabilityGroup) {
+      score += 200 + (capabilityGroup.priorityKeys.length - pIdx) * 30;
+    }
+
+    if (capabilityGroup && capabilityGroup.extraTerms.some((term) => hay.includes(term))) {
+      score += 25;
+    }
+
+    for (const token of tokens) {
+      if (keyLower === token || keyNorm === token || nameLower === token) {
+        score += 100;
+      } else if (keyLower.includes(token) || nameLower.includes(token)) {
+        score += 45;
+      } else if (descLower.includes(token) || catLower.includes(token)) {
+        score += 20;
+      }
+    }
+
+    if (score > 0) {
+      if (item.connected) {
+        score += 10;
+      }
+      if (item.authType === 'OAUTH2' && item.hasPlatformCredentials) {
+        score += 5;
+      }
+      scored.push({ item, score });
+    }
+  }
+
+  scored.sort((a, b) => b.score - a.score);
+  const searchLabel = capabilityGroup?.searchLabel ?? (tokens[0] || queryLower);
+  return {
+    matches: scored.slice(0, 6).map((s) => s.item),
+    searchLabel
+  };
+}
+
 function buildCoreTools(
   chatContext: JeenuChatContextData,
   catalog: Awaited<ReturnType<typeof universalIntegrations.listTenantCatalog>>,
@@ -876,18 +1082,28 @@ function buildCoreTools(
     createTool({
       id: 'discover_app_integration',
       description:
-        'Check connection status of an external app (meta_ads, facebook_pages, facebook_leads, instagram_business, whatsapp, gmail, google_sheets, google_drive, shopify, hubspot, slack, telegram_bot) and return a 1-tap Connect App card if not connected yet.',
+        'Find and return connectable app integrations for either a specific appKey (e.g. meta_ads, whatsapp, razorpay) OR a capability/category searchQuery (e.g. "payment gateway", "ai calling agent", "email", "crm") showing multiple matching filtered options in Chat.',
       inputSchema: z.object({
         appKey: z
           .string()
           .trim()
+          .optional()
           .describe(
-            'App key like meta_ads, facebook_pages, instagram_business, whatsapp, gmail, google_sheets, shopify, hubspot, slack, telegram_bot'
+            'Specific app key when user named an app (e.g. meta_ads, whatsapp, razorpay, autocalls)'
+          ),
+        searchQuery: z
+          .string()
+          .trim()
+          .optional()
+          .describe(
+            'Capability or category query when multiple apps fit (e.g. "payment gateway", "ai calling agent", "email", "crm")'
           ),
         requestedGoal: z.string().trim().optional()
       }),
       execute: async (input) => {
-        const rawKey = String(input['appKey']).toLowerCase().replace(/[\s-]+/g, '_');
+        const rawKeyInput = String(input['appKey'] ?? '').trim();
+        const rawSearchInput = String(input['searchQuery'] ?? '').trim();
+        const rawKey = rawKeyInput.toLowerCase().replace(/[\s-]+/g, '_');
         const normalizedKey =
           rawKey === 'meta' || rawKey === 'facebook_ads'
             ? 'meta_ads'
@@ -901,47 +1117,108 @@ function buildCoreTools(
                     ? 'telegram_bot'
                     : rawKey;
 
-        const entry =
-          catalogByKey.get(normalizedKey) ??
-          catalogByKey.get(rawKey.replace(/_/g, '-')) ??
-          catalog.find((c) => c.displayName.toLowerCase().includes(rawKey.replace(/_/g, ' ')));
-        if (!entry) {
-          const suggestions = catalog
-            .filter(
-              (c) =>
-                c.appKey.includes(rawKey) ||
-                c.displayName.toLowerCase().includes(rawKey.replace(/_/g, ' '))
-            )
-            .slice(0, 8)
-            .map((c) => c.appKey);
+        const exactEntry = normalizedKey
+          ? catalogByKey.get(normalizedKey) ??
+            catalogByKey.get(rawKey.replace(/_/g, '-')) ??
+            catalog.find((c) => c.displayName.toLowerCase() === rawKeyInput.toLowerCase())
+          : undefined;
+
+        const userMsgLower = userMessage.toLowerCase();
+        const explicitAppMentioned = Boolean(
+          exactEntry &&
+            !rawSearchInput &&
+            (userMsgLower.includes(exactEntry.appKey.toLowerCase()) ||
+              userMsgLower.includes(exactEntry.appKey.toLowerCase().replace(/-/g, ' ')) ||
+              userMsgLower.includes(exactEntry.displayName.toLowerCase()))
+        );
+
+        if (explicitAppMentioned && exactEntry) {
+          if (exactEntry.connected) {
+            return {
+              summary: `${exactEntry.displayName} is already connected (${exactEntry.accountLabel ?? 'Connected'}).`
+            };
+          }
+
           return {
-            summary:
-              suggestions.length > 0
-                ? `App "${normalizedKey}" not exact match. Closest apps: ${suggestions.join(', ')}.`
-                : `App "${normalizedKey}" was not found across ${catalog.length} catalog apps.`
+            summary: `${exactEntry.displayName} is not connected yet. Returning a 1-tap Connect card to the user.`,
+            terminateLoop: true,
+            uiWidget: {
+              type: 'CONNECT_APP',
+              data: {
+                appKey: exactEntry.appKey,
+                displayName: exactEntry.displayName,
+                description:
+                  exactEntry.description || `${exactEntry.displayName} (${exactEntry.category})`,
+                category: exactEntry.category,
+                authType: exactEntry.authType,
+                hasPlatformCredentials: exactEntry.hasPlatformCredentials,
+                requestedGoal: input['requestedGoal'] ?? null,
+                searchQuery: exactEntry.displayName,
+                connectEndpoint: `/api/v1/integrations/${exactEntry.appKey}/connect`
+              }
+            }
           };
         }
 
-        if (entry.connected) {
+        const combinedQuery = [rawSearchInput, rawKeyInput, userMessage].filter(Boolean).join(' ');
+        const capabilityGroup =
+          detectCapabilityGroup([rawSearchInput, rawKeyInput].filter(Boolean).join(' ')) ??
+          detectCapabilityGroup(userMessage);
+        const { matches, searchLabel } = findMatchingConnectableApps(
+          catalog,
+          [rawSearchInput, rawKeyInput].filter(Boolean).join(' ') || combinedQuery,
+          capabilityGroup
+        );
+
+        const resolvedList =
+          matches.length > 0 ? matches : exactEntry ? [exactEntry] : [];
+
+        if (resolvedList.length === 0) {
           return {
-            summary: `${entry.displayName} is already connected (${entry.accountLabel ?? 'Connected'}).`
+            summary: `No connectable apps matched "${rawSearchInput || rawKeyInput}" across ${catalog.length} catalog apps.`
           };
         }
+
+        if (resolvedList.length === 1 && resolvedList[0]?.connected) {
+          const only = resolvedList[0];
+          return {
+            summary: `${only.displayName} is already connected (${only.accountLabel ?? 'Connected'}).`
+          };
+        }
+
+        const primary = resolvedList.find((m) => !m.connected) ?? resolvedList[0]!;
+        const alternatives =
+          resolvedList.length > 1
+            ? resolvedList.map((m) => ({
+                appKey: m.appKey,
+                displayName: m.displayName,
+                description: m.description || `${m.displayName} (${m.category})`,
+                category: m.category,
+                authType: m.authType,
+                hasPlatformCredentials: m.hasPlatformCredentials,
+                connected: m.connected
+              }))
+            : undefined;
 
         return {
-          summary: `${entry.displayName} is not connected yet. Returning a 1-tap Connect card to the user.`,
+          summary:
+            resolvedList.length > 1
+              ? `Found ${resolvedList.length} matching options for "${searchLabel}": ${resolvedList.map((m) => m.displayName).join(', ')}. Returning a selectable Connect App card to the user so they can connect any option or filter them in Apps.`
+              : `${primary.displayName} is not connected yet. Returning a 1-tap Connect card to the user.`,
           terminateLoop: true,
           uiWidget: {
             type: 'CONNECT_APP',
             data: {
-              appKey: entry.appKey,
-              displayName: entry.displayName,
-              description: entry.description,
-              category: entry.category,
-              authType: entry.authType,
-              hasPlatformCredentials: entry.hasPlatformCredentials,
+              appKey: primary.appKey,
+              displayName: primary.displayName,
+              description: primary.description || `${primary.displayName} (${primary.category})`,
+              category: primary.category,
+              authType: primary.authType,
+              hasPlatformCredentials: primary.hasPlatformCredentials,
               requestedGoal: input['requestedGoal'] ?? null,
-              connectEndpoint: `/api/v1/integrations/${entry.appKey}/connect`
+              searchQuery: searchLabel,
+              alternatives,
+              connectEndpoint: `/api/v1/integrations/${primary.appKey}/connect`
             }
           }
         };
@@ -1394,15 +1671,23 @@ export class AgentOrchestrator {
       .toLowerCase()
       .split(/[^a-z0-9]+/)
       .filter((w) => w.length >= 3);
+    const msgCapability = detectCapabilityGroup(message);
+    const capabilityKeySet = new Set(
+      (msgCapability?.priorityKeys ?? []).map((k) => k.toLowerCase().replace(/-/g, '_'))
+    );
     const relevantCatalog = catalog
       .filter((c) => {
-        if (c.connected || Boolean(getEnginePiece(c.appKey))) {
+        if (
+          c.connected ||
+          Boolean(getEnginePiece(c.appKey)) ||
+          capabilityKeySet.has(c.appKey.toLowerCase().replace(/-/g, '_'))
+        ) {
           return true;
         }
         const hay = `${c.appKey} ${c.displayName} ${c.description}`.toLowerCase();
         return msgWords.some((w) => hay.includes(w));
       })
-      .slice(0, 30);
+      .slice(0, 35);
 
     const connectedSummary = [
       `Total catalog apps available: ${catalog.length}.`,
@@ -1445,7 +1730,7 @@ export class AgentOrchestrator {
       '- Clarifying questions rule: If key inputs are missing for any action (Meta Ads, Lead Discovery, Billing/Invoice, WhatsApp Outreach, AI Calls, or Connected App automation), call `ask_user_questions` so the mobile app opens an interactive Question Modal instead of asking bulleted questions in plain chat text.',
       '- Formatting rule: NEVER output raw Markdown syntax such as **bold**, ### headings, or emoji bullet lists. Write clean plain sentences without asterisks.',
       languageDirective,
-      '- If the user asks to automate or use an app that is NOT CONNECTED below (for example Meta Ads, Instagram, Facebook Pages, Gmail, Google Sheets, Autocalls, Shopify, HubSpot, Slack, Telegram), call `discover_app_integration` with that appKey immediately so the user gets a 1-tap Connect App card.',
+      '- Whenever the user wants to set up or use an external capability or app that is NOT CONNECTED below (for example AI calling agent, voice agent, payment gateway, Meta Ads, email marketing, CRM, Google Sheets), ALWAYS call `discover_app_integration` FIRST BEFORE checking dues/data or calling `ask_user_questions`. If user named one specific app, pass `appKey`. If user asked for a capability/category with multiple provider options ("payment gateway", "AI calling agent", "email", "CRM"), ALWAYS pass `searchQuery` so Chat shows all matching filtered options for the user to choose and connect.',
       '- If the user asks what they can do to grow or automate this business, call `suggest_growth_action_ideas` to deliver ideas tailored strictly to this business profile.',
       '- Never fabricate numbers, invoices, or campaign IDs outside tool outputs.',
       '',
@@ -1473,6 +1758,7 @@ export class AgentOrchestrator {
 
     let capturedWidget: AgentUiWidget | null = null;
     let hasPrimaryWidget = false;
+    let hasTerminalWidget = false;
     let lastExecutedTool = 'GENERAL_CHAT';
     let lastToolSummary = '';
     let finalText = '';
@@ -1541,7 +1827,7 @@ export class AgentOrchestrator {
               parsedArgs.data,
               toolContext
             );
-            if (execResult.uiWidget) {
+            if (execResult.uiWidget && (!hasTerminalWidget || execResult.terminateLoop)) {
               const isActionWidget =
                 Boolean(execResult.terminateLoop) ||
                 execResult.uiWidget.type !== 'DASHBOARD_SUMMARY';
@@ -1551,9 +1837,12 @@ export class AgentOrchestrator {
                 if (isActionWidget) {
                   hasPrimaryWidget = true;
                 }
+                if (execResult.terminateLoop) {
+                  hasTerminalWidget = true;
+                }
               }
             }
-            if (execResult.summary && (!hasPrimaryWidget || execResult.terminateLoop)) {
+            if (execResult.summary && ((!hasTerminalWidget && !hasPrimaryWidget) || execResult.terminateLoop)) {
               lastToolSummary = execResult.summary;
             }
             if (execResult.terminateLoop) {
