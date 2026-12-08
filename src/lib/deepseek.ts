@@ -102,8 +102,31 @@ function sleep(ms: number): Promise<void> {
 
 function stripJsonCodeFence(rawContent: string): string {
   const trimmed = rawContent.trim();
-  const fencedMatch = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(trimmed);
-  return fencedMatch?.[1]?.trim() ?? trimmed;
+  const fencedMatch = /```(?:json)?\s*([\s\S]*?)\s*```/i.exec(trimmed);
+  const unwrapped = fencedMatch?.[1]?.trim() ?? trimmed;
+  if (unwrapped.startsWith('{') || unwrapped.startsWith('[')) {
+    return unwrapped;
+  }
+  const firstBrace = unwrapped.indexOf('{');
+  const lastBrace = unwrapped.lastIndexOf('}');
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    return unwrapped.slice(firstBrace, lastBrace + 1);
+  }
+  return unwrapped;
+}
+
+function tryParseJson(rawContent: string): unknown {
+  const normalized = stripJsonCodeFence(rawContent);
+  try {
+    return JSON.parse(normalized);
+  } catch {
+    const firstBrace = normalized.indexOf('{');
+    const lastBrace = normalized.lastIndexOf('}');
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+      return JSON.parse(normalized.slice(firstBrace, lastBrace + 1));
+    }
+    throw new Error('Malformed JSON');
+  }
 }
 
 async function callDeepSeekCompletion(params: {
@@ -224,25 +247,43 @@ export async function askDeepSeekText(params: DeepSeekTextRequest): Promise<stri
 }
 
 export async function askDeepSeekJson<T>(params: DeepSeekJsonRequest<T>): Promise<T> {
-  const rawContent = await callDeepSeekCompletion({
-    systemPrompt: params.systemPrompt,
-    userPrompt: params.userPrompt,
-    temperature: params.temperature ?? 0.3,
-    maxTokens: params.maxTokens,
-    timeoutMs: params.timeoutMs,
-    maxRetries: params.maxRetries,
-    jsonMode: true,
-    tenantId: params.tenantId,
-    operation: params.operation
-  });
-
-  const normalized = stripJsonCodeFence(rawContent);
-
+  const maxJsonAttempts = 2;
   let parsedJson: unknown;
-  try {
-    parsedJson = JSON.parse(normalized);
-  } catch {
-    throw AppError.badGateway('DeepSeek returned invalid JSON', 'DEEPSEEK_INVALID_JSON');
+  let lastSnippet = '';
+
+  for (let attempt = 1; attempt <= maxJsonAttempts; attempt += 1) {
+    const rawContent = await callDeepSeekCompletion({
+      systemPrompt: params.systemPrompt,
+      userPrompt: params.userPrompt,
+      temperature: attempt === 1 ? (params.temperature ?? 0.3) : 0.15,
+      maxTokens: params.maxTokens,
+      timeoutMs: params.timeoutMs,
+      maxRetries: params.maxRetries,
+      jsonMode: true,
+      tenantId: params.tenantId,
+      operation: params.operation
+    });
+
+    try {
+      parsedJson = tryParseJson(rawContent);
+      break;
+    } catch {
+      lastSnippet = rawContent.trim().slice(-200);
+      logger.warn(
+        {
+          operation: params.operation,
+          tenantId: params.tenantId,
+          attempt,
+          length: rawContent.length,
+          head: rawContent.trim().slice(0, 140),
+          tail: lastSnippet
+        },
+        'DeepSeek returned non-parseable JSON'
+      );
+      if (attempt === maxJsonAttempts) {
+        throw AppError.badGateway('DeepSeek returned invalid JSON', 'DEEPSEEK_INVALID_JSON');
+      }
+    }
   }
 
   if (params.schema) {
