@@ -53,7 +53,7 @@ export async function buildApp(): Promise<FastifyInstance> {
     loggerInstance: logger as FastifyBaseLogger,
     trustProxy: true,
     requestTimeout: 60000,
-    connectionTimeout: 10000
+    connectionTimeout: 60000
   });
 
   app.addContentTypeParser('application/json', { parseAs: 'buffer' }, (req, body, done) => {

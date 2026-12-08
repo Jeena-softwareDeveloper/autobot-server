@@ -8,6 +8,7 @@ import {
   normalizeCursorPagination
 } from '../../utils/cursorPagination.js';
 import { getSystemTelemetry } from '../../utils/systemMetrics.js';
+import { syncTenantAiWorkspaceFromBusiness } from '../jeenu/skillGenerator.service.js';
 import { invalidateDashboardSummaryCache } from '../tenants/tenant.service.js';
 import { adminRepository } from './admin.repository.js';
 import type {
@@ -82,7 +83,7 @@ export class AdminService {
       }
     }
 
-    return adminRepository.createTenantAdminAtomic({
+    const created = await adminRepository.createTenantAdminAtomic({
       adminProfileId,
       ownerFullName: input.ownerFullName,
       ownerPhone: input.ownerPhone,
@@ -98,6 +99,9 @@ export class AdminService {
       monthlyVoiceBillLimit: input.monthlyVoiceBillLimit,
       monthlySmsLimit: input.monthlySmsLimit
     });
+
+    void syncTenantAiWorkspaceFromBusiness(created.tenant.id, { force: true }).catch(() => {});
+    return created;
   }
 
   async updateTenant(
@@ -150,6 +154,14 @@ export class AdminService {
     invalidateTenantCache(tenantId);
     invalidateTenantPlanCache(tenantId);
     invalidateDashboardSummaryCache(tenantId);
+
+    if (
+      input.businessName !== undefined ||
+      input.businessCategory !== undefined ||
+      input.businessAddress !== undefined
+    ) {
+      void syncTenantAiWorkspaceFromBusiness(tenantId, { force: true }).catch(() => {});
+    }
 
     return updated;
   }

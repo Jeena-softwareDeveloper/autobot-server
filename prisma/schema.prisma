@@ -252,6 +252,7 @@ model Tenant {
   pendingActions     PendingAgentAction[]
   automationRules    AutomationRule[]
   mcpServers         TenantMcpServer[]
+  aiProfile          TenantAiProfile?
 
   @@index([ownerProfileId])
   @@index([currentPlanId])
@@ -730,4 +731,21 @@ model TenantMcpServer {
 
   @@unique([tenantId, name])
   @@index([tenantId, isEnabled])
+}
+
+model TenantAiProfile {
+  id                   String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId             String   @unique @db.Uuid
+  businessFingerprint  String
+  localeKey            String   @default("auto")
+  greeting             String
+  taskMenuJson         Json     @default("[]")
+  quickActionsJson     Json     @default("[]")
+  growthIdeasJson      Json     @default("{}")
+  suggestedAppKeysJson Json     @default("[]")
+  generatedByModel     String   @default("deepseek-chat")
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
 }

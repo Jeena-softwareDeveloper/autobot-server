@@ -248,6 +248,18 @@ export async function askDeepSeekJson<T>(params: DeepSeekJsonRequest<T>): Promis
   if (params.schema) {
     const validated = params.schema.safeParse(parsedJson);
     if (!validated.success) {
+      logger.warn(
+        {
+          operation: params.operation,
+          tenantId: params.tenantId,
+          issues: validated.error.issues.slice(0, 6),
+          keys:
+            parsedJson && typeof parsedJson === 'object'
+              ? Object.keys(parsedJson as Record<string, unknown>)
+              : typeof parsedJson
+        },
+        'DeepSeek JSON schema mismatch details'
+      );
       throw AppError.badGateway(
         'DeepSeek response failed schema validation',
         'DEEPSEEK_SCHEMA_MISMATCH'

@@ -16,6 +16,7 @@ import {
   signState,
   verifyState
 } from '../../utils/crypto.js';
+import { getOrSyncTenantAiProfile } from '../jeenu/skillGenerator.service.js';
 import {
   buildCompiledPieceContext,
   getCompiledPieceMeta,
@@ -680,12 +681,20 @@ export class UniversalIntegrationsService {
   async listTenantCatalog(tenantId: string) {
     await this.syncLegacyOAuthVault(tenantId);
 
-    const [providers, tenantRows] = await Promise.all([
+    const [providers, tenantRows, aiProfile] = await Promise.all([
       prisma.integrationProvider.findMany(),
       prisma.tenantIntegration.findMany({
         where: { tenantId }
-      })
+      }),
+      getOrSyncTenantAiProfile(tenantId).catch(() => null)
     ]);
+
+    const suggestedRankMap = new Map<string, number>();
+    (aiProfile?.suggestedAppKeys ?? []).forEach((key, idx) => {
+      const k = key.toLowerCase();
+      suggestedRankMap.set(k, idx);
+      suggestedRankMap.set(k.replace(/-/g, '_'), idx);
+    });
 
     const providerMap = new Map(providers.map((p) => [p.appKey, p]));
     const tenantMap = new Map(tenantRows.map((t) => [t.appKey, t]));
@@ -714,6 +723,10 @@ export class UniversalIntegrationsService {
       const accountLabel = vaultRow?.accountLabel ?? null;
       const updatedAt = vaultRow?.updatedAt ?? null;
 
+      const suggestedRank =
+        suggestedRankMap.get(piece.appKey.toLowerCase()) ??
+        suggestedRankMap.get(piece.appKey.toLowerCase().replace(/-/g, '_'));
+
       return {
         appKey: piece.appKey,
         displayName: providerCfg?.displayName ?? piece.displayName,
@@ -723,6 +736,8 @@ export class UniversalIntegrationsService {
         authType: piece.authType,
         isEnabled: providerCfg ? providerCfg.isEnabled : true,
         hasPlatformCredentials,
+        isSuggested: suggestedRank !== undefined,
+        suggestionRank: suggestedRank ?? null,
         connected,
         skillEnabled,
         externalAccountId,

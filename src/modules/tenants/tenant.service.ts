@@ -322,7 +322,7 @@ export class TenantService {
       industry:
         tenant?.businessCategory && tenant.businessCategory !== 'General'
           ? tenant.businessCategory
-          : 'Wholesale & Trading',
+          : '',
       businessDetails: tenant?.businessDetails ?? '',
       country: tenant?.country ?? 'India',
       city: tenant?.city ?? '',

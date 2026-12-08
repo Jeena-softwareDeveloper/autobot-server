@@ -16,6 +16,7 @@ import { billingService } from '../billing/billing.service.js';
 import { jeenuRepository, type JeenuChatContextData } from '../jeenu/jeenu.repository.js';
 import {
   CORE_SKILL_KEYS,
+  getOrSyncTenantAiProfile,
   type CoreSkillKey
 } from '../jeenu/skillGenerator.service.js';
 import { leadService } from '../leads/lead.service.js';
@@ -75,60 +76,12 @@ const actionIdeasSchema = z.object({
     .max(4)
 });
 
-const composerQuickActionsSchema = z.object({
-  actions: z
-    .array(
-      z.object({
-        key: z.string().trim().min(2).max(60),
-        label: z.string().trim().min(2).max(60),
-        prompt: z.string().trim().min(4).max(320),
-        iconKind: z.enum(['ads', 'dot', 'spark']).catch('dot')
-      })
-    )
-    .min(2)
-    .max(5)
-});
-
-const taskMenuSchema = z.object({
-  greeting: z.string().trim().min(8).max(300),
-  tasks: z
-    .array(
-      z.object({
-        key: z.string().trim().min(2).max(60),
-        title: z.string().trim().min(2).max(60),
-        subtitle: z.string().trim().min(6).max(220),
-        prompt: z.string().trim().min(3).max(400),
-        icon: z.string().trim().default('rocket')
-      })
-    )
-    .min(3)
-    .max(6)
-});
-
 export interface ComposerQuickActionDto {
   key: string;
   label: string;
   prompt: string;
   iconKind: 'ads' | 'dot' | 'spark';
 }
-
-interface TaskMenuItem {
-  key: string;
-  title: string;
-  subtitle: string;
-  prompt: string;
-  icon: string;
-}
-
-const quickActionsCache = new Map<
-  string,
-  { fingerprint: string; expiresAt: number; actions: ComposerQuickActionDto[] }
->();
-
-const taskMenuCache = new Map<
-  string,
-  { fingerprint: string; expiresAt: number; greeting: string; tasks: TaskMenuItem[] }
->();
 
 async function savePendingAction(params: {
   tenantId: string;
@@ -275,120 +228,20 @@ async function generateDynamicTaskMenu(params: {
   preferredLanguage?: string;
   userGreeting: string;
   connectedApps: string[];
-}): Promise<{ greeting: string; tasks: TaskMenuItem[] }> {
+}): Promise<{ greeting: string; tasks: Array<{ key: string; title: string; subtitle: string; prompt: string; icon: string }> }> {
   const greetingLocaleHint = /\b(vanakkam|vannakkam|enna)\b/i.test(params.userGreeting)
     ? 'ta_greeting'
     : /\b(namaste|namaskaram)\b/i.test(params.userGreeting)
       ? 'hi_greeting'
       : params.preferredLanguage ?? 'auto';
 
-  const fingerprint = [
-    params.businessName,
-    params.industry,
-    params.businessDetails ?? '',
-    params.city ?? '',
-    greetingLocaleHint,
-    params.connectedApps.join(',')
-  ].join('|');
-
-  const cached = taskMenuCache.get(params.tenantId);
-  if (cached && cached.fingerprint === fingerprint && cached.expiresAt > Date.now()) {
-    return { greeting: cached.greeting, tasks: cached.tasks };
-  }
-
-  try {
-    const generated = await askDeepSeekJson({
-      systemPrompt: [
-        'You are Jeenu, an autonomous AI Business Agent.',
-        'Generate a welcoming 1-line greeting and 5 business-specific starter task cards tailored strictly to this business profile.',
-        'Every title (2-4 words), subtitle (concise 1-line benefit), and prompt MUST fit this exact business name, category, and description — never mention "shop", "grocery", or unrelated retail words unless the business is retail.',
-        'Map each card to real agent capabilities: billing/receipts/invoices, pending dues/collections/UPI reminders, lead capture/discovery/outreach, daily dashboard metrics ("dashboard"), or tailored marketing/growth/ads ideas.',
-        'Allowed icons: "wallet" | "users" | "receipt" | "chart" | "rocket".',
-        'Use the language hint (`ta_greeting` -> start warmly with Vanakkam, `hi_greeting` -> start with Namaste, otherwise match `preferredLanguage` cleanly).',
-        'Return strictly JSON: {"greeting": string, "tasks": [{"key": string, "title": string, "subtitle": string, "prompt": string, "icon": "receipt"|"wallet"|"users"|"chart"|"rocket"}]}.'
-      ].join('\n'),
-      userPrompt: JSON.stringify({
-        businessName: params.businessName,
-        industry: params.industry,
-        description: params.businessDetails ?? '',
-        city: params.city ?? 'India',
-        connectedApps: params.connectedApps,
-        userGreeting: params.userGreeting,
-        languageMode: describeLanguageInstruction(params.preferredLanguage),
-        greetingLocaleHint
-      }),
-      temperature: 0.3,
-      maxTokens: 1800,
-      schema: taskMenuSchema,
-      tenantId: params.tenantId,
-      operation: 'engine.task_menu'
-    });
-
-    const result = {
-      greeting: generated.greeting,
-      tasks: generated.tasks.slice(0, 5).map((t, idx) => {
-        const icon = ['receipt', 'wallet', 'users', 'chart', 'rocket'].includes(t.icon)
-          ? t.icon
-          : 'rocket';
-        return {
-          key: t.key.toLowerCase().replace(/[^a-z0-9_]/g, '_') || `task_${idx}`,
-          title: t.title.slice(0, 40),
-          subtitle: t.subtitle.slice(0, 120),
-          prompt: t.prompt,
-          icon
-        };
-      })
-    };
-
-    taskMenuCache.set(params.tenantId, {
-      fingerprint,
-      expiresAt: Date.now() + 6 * 60 * 60 * 1000,
-      ...result
-    });
-    return result;
-  } catch (err) {
-    logger.warn({ err, tenantId: params.tenantId }, 'Falling back on neutral task menu');
-    return {
-      greeting: `Hi! I'm Jeenu, your AI business agent for ${params.businessName}. Pick a task to start:`,
-      tasks: [
-        {
-          key: 'leads',
-          title: 'Leads & Inquiries',
-          subtitle: `Find or follow up with prospects for ${params.businessName}`,
-          prompt: 'Show my hot leads',
-          icon: 'users'
-        },
-        {
-          key: 'dues',
-          title: 'Dues & Reminders',
-          subtitle: 'Check pending payments and send Direct UPI links',
-          prompt: 'Show pending overdue dues',
-          icon: 'wallet'
-        },
-        {
-          key: 'billing',
-          title: 'Bills & Receipts',
-          subtitle: 'Draft an invoice or payment receipt quickly',
-          prompt: 'Create a GST invoice',
-          icon: 'receipt'
-        },
-        {
-          key: 'daily_brief',
-          title: 'Daily brief',
-          subtitle: "Today's leads, collections, and pending items",
-          prompt: 'dashboard',
-          icon: 'chart'
-        },
-        {
-          key: 'growth_ideas',
-          title: 'Growth ideas',
-          subtitle: `Tailored growth ideas for ${params.businessName}`,
-          prompt: `Suggest growth ideas for ${params.businessName}`,
-          icon: 'rocket'
-        }
-      ]
-    };
-  }
+  const aiProfile = await getOrSyncTenantAiProfile(params.tenantId, {
+    localeHint: greetingLocaleHint
+  });
+  return {
+    greeting: aiProfile.greeting,
+    tasks: aiProfile.taskMenu
+  };
 }
 
 async function generateGrowthActionIdeas(
@@ -400,6 +253,18 @@ async function generateGrowthActionIdeas(
   summary: string;
   ideas: Array<{ title: string; reason: string; actionPrompt: string; appKey?: string }>;
 }> {
+  const trimmedTopic = focusTopic.trim();
+  const isGeneralGrowth =
+    !trimmedTopic ||
+    /^(general|growth|marketing|ideas|how to grow|automate|what can i do)/i.test(trimmedTopic);
+
+  if (isGeneralGrowth) {
+    const aiProfile = await getOrSyncTenantAiProfile(ctx.tenantId);
+    if (aiProfile.growthIdeas.ideas.length > 0) {
+      return aiProfile.growthIdeas;
+    }
+  }
+
   const connectedKeys = catalog.filter((c) => c.connected).map((c) => c.appKey);
   const skillExcerpts = skills
     .map((s) => `### ${s.name}\n${s.content.slice(0, 1400)}`)
@@ -420,7 +285,7 @@ async function generateGrowthActionIdeas(
         .filter(Boolean)
         .join('\n'),
       userPrompt: JSON.stringify({
-        focusTopic,
+        focusTopic: trimmedTopic || 'business growth',
         connectedApps: connectedKeys
       }),
       temperature: 0.4,
@@ -430,30 +295,9 @@ async function generateGrowthActionIdeas(
       operation: 'engine.action_ideas'
     });
   } catch (err) {
-    logger.warn({ err, tenantId: ctx.tenantId }, 'Falling back on neutral growth ideas');
-    return {
-      summary: `Here are high-impact actions for ${ctx.businessName} (${ctx.industry}):`,
-      ideas: [
-        {
-          title: 'Launch Local Meta Ad',
-          reason: `Reach nearby prospects in ${ctx.city ?? 'your area'} with a direct WhatsApp campaign.`,
-          actionPrompt: `Create a ₹500/day Meta Ad for ${ctx.businessName}`,
-          appKey: 'meta_ads'
-        },
-        {
-          title: 'Find & Message Prospects',
-          reason: `Discover ${ctx.industry} leads and send a tailored WhatsApp intro.`,
-          actionPrompt: `Find 20 ${ctx.industry} leads in ${ctx.city ?? 'India'}`,
-          appKey: 'whatsapp'
-        },
-        {
-          title: 'Automate Payment Reminders',
-          reason: 'Follow up on pending dues with polite WhatsApp + Direct UPI links.',
-          actionPrompt: 'Show overdue dues',
-          appKey: 'whatsapp'
-        }
-      ]
-    };
+    logger.warn({ err, tenantId: ctx.tenantId }, 'Returning DB-stored growth ideas after DeepSeek error');
+    const aiProfile = await getOrSyncTenantAiProfile(ctx.tenantId);
+    return aiProfile.growthIdeas;
   }
 }
 
@@ -2056,100 +1900,11 @@ export class AgentOrchestrator {
   async getQuickActions(
     tenantId: string
   ): Promise<{ businessName: string; actions: ComposerQuickActionDto[] }> {
-    const [tenant, catalog] = await Promise.all([
-      prisma.tenant.findUnique({
-        where: { id: tenantId },
-        select: {
-          id: true,
-          businessName: true,
-          businessCategory: true,
-          businessDetails: true,
-          city: true
-        }
-      }),
-      universalIntegrations.listTenantCatalog(tenantId).catch(() => [])
-    ]);
-    if (!tenant) {
-      throw AppError.notFound('Workspace not found', 'TENANT_NOT_FOUND');
-    }
-
-    const connectedApps = catalog.filter((c) => c.connected).map((c) => c.appKey);
-    const fingerprint = [
-      tenant.businessName,
-      tenant.businessCategory,
-      tenant.businessDetails ?? '',
-      tenant.city ?? '',
-      connectedApps.join(',')
-    ].join('|');
-
-    const cached = quickActionsCache.get(tenantId);
-    if (cached && cached.fingerprint === fingerprint && cached.expiresAt > Date.now()) {
-      return { businessName: tenant.businessName, actions: cached.actions };
-    }
-
-    const fallbackActions: ComposerQuickActionDto[] = [
-      {
-        key: 'create_ads',
-        label: 'Local Meta Ads',
-        prompt: `Create a local Meta ad campaign for ${tenant.businessName}`,
-        iconKind: 'ads'
-      },
-      {
-        key: 'hot_leads',
-        label: 'Hot Leads',
-        prompt: 'Show my hot leads',
-        iconKind: 'dot'
-      },
-      {
-        key: 'pending_dues',
-        label: 'Pending Dues',
-        prompt: 'Show pending overdue dues',
-        iconKind: 'dot'
-      }
-    ];
-
-    try {
-      const generated = await askDeepSeekJson({
-        systemPrompt: [
-          'You generate 3 or 4 ultra-short quick-action pill buttons displayed right above a chat box for the BUSINESS OWNER operating their business with Jeenu AI.',
-          'CRITICAL: The user is the BUSINESS OWNER/OPERATOR running this company, NOT an end-customer.',
-          'Analyze the business name, category, business description, and connected apps dynamically.',
-          'Each `label` MUST be 2–3 concise words (ideally <= 22 characters) representing an owner action (for example: lead generation ads, overdue payment/EMI collection, AI collection/follow-up calls, receipts/invoices, client outreach, or analytics).',
-          'Each `prompt` must be a first-person command from the business owner asking Jeenu AI to perform that work for their business.',
-          'Return strictly JSON: {"actions": [{"key": string, "label": string, "prompt": string, "iconKind": "ads" | "dot" | "spark"}]}'
-        ].join('\n'),
-        userPrompt: JSON.stringify({
-          businessName: tenant.businessName,
-          category: tenant.businessCategory,
-          description: tenant.businessDetails ?? '',
-          city: tenant.city ?? 'India',
-          connectedApps
-        }),
-        temperature: 0.35,
-        maxTokens: 1400,
-        schema: composerQuickActionsSchema,
-        tenantId,
-        operation: 'engine.quick_actions'
-      });
-
-      const normalized: ComposerQuickActionDto[] = generated.actions.map((item, idx) => ({
-        key: item.key.toLowerCase().replace(/[^a-z0-9_]/g, '_') || `qa_${idx}`,
-        label: item.label.slice(0, 24),
-        prompt: item.prompt,
-        iconKind: item.iconKind
-      }));
-
-      quickActionsCache.set(tenantId, {
-        fingerprint,
-        expiresAt: Date.now() + 6 * 60 * 60 * 1000,
-        actions: normalized
-      });
-
-      return { businessName: tenant.businessName, actions: normalized };
-    } catch (err) {
-      logger.warn({ err, tenantId }, 'Falling back on neutral quick actions');
-      return { businessName: tenant.businessName, actions: fallbackActions };
-    }
+    const aiProfile = await getOrSyncTenantAiProfile(tenantId);
+    return {
+      businessName: aiProfile.businessName,
+      actions: aiProfile.quickActions
+    };
   }
 }
 
