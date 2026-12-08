@@ -75,6 +75,32 @@ const actionIdeasSchema = z.object({
     .max(4)
 });
 
+const composerQuickActionsSchema = z.object({
+  actions: z
+    .array(
+      z.object({
+        key: z.string().trim().min(2).max(32),
+        label: z.string().trim().min(2).max(26),
+        prompt: z.string().trim().min(4).max(180),
+        iconKind: z.enum(['ads', 'dot', 'spark']).default('dot')
+      })
+    )
+    .min(2)
+    .max(4)
+});
+
+export interface ComposerQuickActionDto {
+  key: string;
+  label: string;
+  prompt: string;
+  iconKind: 'ads' | 'dot' | 'spark';
+}
+
+const quickActionsCache = new Map<
+  string,
+  { fingerprint: string; expiresAt: number; actions: ComposerQuickActionDto[] }
+>();
+
 async function savePendingAction(params: {
   tenantId: string;
   profileId: string;
@@ -1828,6 +1854,153 @@ export class AgentOrchestrator {
       status: 'EXECUTED' as const,
       result
     };
+  }
+
+  async getQuickActions(
+    tenantId: string
+  ): Promise<{ businessName: string; actions: ComposerQuickActionDto[] }> {
+    const tenant = await prisma.tenant.findUnique({
+      where: { id: tenantId },
+      select: {
+        id: true,
+        businessName: true,
+        businessCategory: true,
+        businessDetails: true,
+        city: true
+      }
+    });
+    if (!tenant) {
+      throw AppError.notFound('Workspace not found', 'TENANT_NOT_FOUND');
+    }
+
+    const fingerprint = [
+      tenant.businessName,
+      tenant.businessCategory,
+      tenant.businessDetails ?? '',
+      tenant.city ?? ''
+    ].join('|');
+
+    const cached = quickActionsCache.get(tenantId);
+    if (cached && cached.fingerprint === fingerprint && cached.expiresAt > Date.now()) {
+      return { businessName: tenant.businessName, actions: cached.actions };
+    }
+
+    const archetype = detectBusinessArchetype(
+      tenant.businessCategory,
+      tenant.businessDetails,
+      tenant.businessName
+    );
+
+    const fallbackActions: ComposerQuickActionDto[] =
+      archetype === 'FINANCE'
+        ? [
+            {
+              key: 'loan_ads',
+              label: 'Loan Lead Ads',
+              prompt: `Create a Meta Ad campaign to get local loan leads for ${tenant.businessName}`,
+              iconKind: 'ads'
+            },
+            {
+              key: 'emi_dues',
+              label: 'EMI Reminders',
+              prompt: 'Show pending overdue dues and send UPI reminders',
+              iconKind: 'dot'
+            },
+            {
+              key: 'ai_call_collect',
+              label: 'AI Call Collect',
+              prompt: `Set up an AI calling agent for ${tenant.businessName} payment collections`,
+              iconKind: 'spark'
+            },
+            {
+              key: 'hot_loan_leads',
+              label: 'Borrower Leads',
+              prompt: 'Show my hot leads',
+              iconKind: 'dot'
+            }
+          ]
+        : archetype === 'HEALTHCARE'
+          ? [
+              {
+                key: 'patient_ads',
+                label: 'Clinic Ads',
+                prompt: `Create a local Meta Ad campaign for ${tenant.businessName}`,
+                iconKind: 'ads'
+              },
+              {
+                key: 'patient_leads',
+                label: 'Patient Inquiries',
+                prompt: 'Show my hot leads',
+                iconKind: 'dot'
+              },
+              {
+                key: 'patient_bill',
+                label: 'Clinic Bill',
+                prompt: 'Create a GST invoice',
+                iconKind: 'dot'
+              }
+            ]
+          : [
+              {
+                key: 'create_ads',
+                label: 'Create Ads',
+                prompt: `Prepare a local Meta ad campaign for ${tenant.businessName}`,
+                iconKind: 'ads'
+              },
+              {
+                key: 'quick_bill',
+                label: archetype === 'AGENCY' ? 'Client Invoice' : 'Quick Bill',
+                prompt: 'Create a GST invoice',
+                iconKind: 'dot'
+              },
+              {
+                key: 'pending_dues',
+                label: 'Pending Dues',
+                prompt: 'Show pending overdue dues',
+                iconKind: 'dot'
+              }
+            ];
+
+    try {
+      const generated = await askDeepSeekJson({
+        systemPrompt: [
+          'You generate 3 or 4 ultra-short quick-action pill buttons displayed right above a chat box in an AI Business Agent app.',
+          'Analyze the business name, category, and business description carefully.',
+          'Each `label` MUST be 2–3 words max (under 22 characters, e.g. "Loan Lead Ads", "EMI Reminders", "AI Call Collect", "Fee Receipt", "Book Clinic Ads").',
+          'NEVER use generic labels like "Voice Bill" or "Shop Offer" if they do not fit the business description (for example, a loan/finance firm needs loan leads, EMI collections, AI collection calls, processing fee receipts).',
+          'Each `prompt` must be a clear action request for Jeenu chat to execute.',
+          'Return strictly JSON: {"actions": [{"key": string, "label": string, "prompt": string, "iconKind": "ads" | "dot" | "spark"}]}'
+        ].join('\n'),
+        userPrompt: JSON.stringify({
+          businessName: tenant.businessName,
+          category: tenant.businessCategory,
+          description: tenant.businessDetails ?? '',
+          city: tenant.city ?? 'India'
+        }),
+        temperature: 0.3,
+        maxTokens: 320,
+        schema: composerQuickActionsSchema,
+        tenantId,
+        operation: 'engine.quick_actions'
+      });
+
+      const normalized: ComposerQuickActionDto[] = generated.actions.map((item, idx) => ({
+        key: item.key.toLowerCase().replace(/[^a-z0-9_]/g, '_') || `qa_${idx}`,
+        label: item.label.slice(0, 24),
+        prompt: item.prompt,
+        iconKind: item.iconKind
+      }));
+
+      quickActionsCache.set(tenantId, {
+        fingerprint,
+        expiresAt: Date.now() + 6 * 60 * 60 * 1000,
+        actions: normalized
+      });
+
+      return { businessName: tenant.businessName, actions: normalized };
+    } catch {
+      return { businessName: tenant.businessName, actions: fallbackActions };
+    }
   }
 }
 

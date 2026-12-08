@@ -5,6 +5,15 @@ import { jeenuService } from './jeenu.service.js';
 import type { JeenuApproveInput, JeenuChatInput } from './jeenu.validation.js';
 
 export class JeenuController {
+  async quickActions(request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply> {
+    const tenantId = request.tenant?.tenantId;
+    if (!tenantId) {
+      throw AppError.forbidden('Tenant context required', 'TENANT_CONTEXT_REQUIRED');
+    }
+    const result = await jeenuService.getQuickActions(tenantId);
+    return sendSuccess(reply, result, 200);
+  }
+
   async chat(request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply> {
     const profileId = request.auth?.profileId;
     const tenantId = request.tenant?.tenantId;

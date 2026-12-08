@@ -10,6 +10,11 @@ export async function jeenuRoutes(app: FastifyInstance): Promise<void> {
     authenticatedApp.addHook('preHandler', authMiddleware);
     authenticatedApp.addHook('preHandler', tenantGuard);
 
+    authenticatedApp.get(
+      '/quick-actions',
+      jeenuController.quickActions.bind(jeenuController)
+    );
+
     authenticatedApp.post(
       '/chat',
       {
