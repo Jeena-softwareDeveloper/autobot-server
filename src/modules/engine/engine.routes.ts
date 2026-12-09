@@ -8,6 +8,7 @@ import { sendSuccess } from '../../utils/apiResponse.js';
 import { AppError } from '../../utils/appError.js';
 import { renderWhatsAppCallbackHtml } from '../whatsapp/whatsapp.service.js';
 import { automationEngine } from './automationEngine.js';
+import { appLiveDashboardService } from './appLiveDashboard.service.js';
 import { mcpManager } from './mcpManager.js';
 import { universalIntegrations } from './universalIntegrations.js';
 
@@ -100,6 +101,29 @@ export async function integrationRoutes(app: FastifyInstance): Promise<void> {
       const catalog = await universalIntegrations.listTenantCatalog(tenantId);
       return sendSuccess(reply, catalog, 200);
     });
+
+    authed.get(
+      '/:appKey/live-dashboard',
+      {
+        preHandler: [
+          validateRequest({
+            params: appKeyParamsSchema
+          })
+        ]
+      },
+      async (request, reply) => {
+        const tenantId = request.tenant?.tenantId;
+        if (!tenantId) {
+          throw AppError.forbidden('Tenant context required', 'TENANT_CONTEXT_REQUIRED');
+        }
+        const params = request.params as z.infer<typeof appKeyParamsSchema>;
+        const payload = await appLiveDashboardService.getAppLiveDashboard(
+          tenantId,
+          params.appKey
+        );
+        return sendSuccess(reply, payload, 200);
+      }
+    );
 
     authed.post(
       '/:appKey/connect',
