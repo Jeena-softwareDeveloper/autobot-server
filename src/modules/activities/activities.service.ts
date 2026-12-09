@@ -1,5 +1,9 @@
+import { logger } from '../../config/logger.js';
+import { prisma } from '../../config/prisma.js';
 import { AppError } from '../../utils/appError.js';
 import { formatPaiseToInr } from '../../utils/upi.js';
+import { appLiveDashboardService } from '../engine/appLiveDashboard.service.js';
+import { universalIntegrations } from '../engine/universalIntegrations.js';
 import {
   activitiesRepository,
   type BotActivityChannel,
@@ -7,16 +11,20 @@ import {
 } from './activities.repository.js';
 import type { LiveActivitiesQuery } from './activities.validation.js';
 
-export type BotFlowRowKey = 'lead_fetch' | 'ad_chats' | 'pixel_sync' | 'conversion';
-export type BotFlowChannelKey = 'meta_ads' | 'whatsapp' | 'instagram' | 'upi';
+export type BotFlowRowKey = string;
+export type BotFlowChannelKey = string;
 
 export interface LiveBotFlowItem {
   key: BotFlowRowKey;
+  appKey: string;
   botName: string;
   taskName: string;
   channelKey: BotFlowChannelKey;
   integrationLabel: string;
-  metricKind: 'count' | 'percent' | 'paise';
+  category?: string;
+  logoUrl?: string | null;
+  statusSummary?: string;
+  metricKind: 'count' | 'percent' | 'paise' | 'text';
   metricValue: string;
   metricPaise?: string;
   connected: boolean;
@@ -121,69 +129,127 @@ export class ActivitiesService {
     query: LiveActivitiesQuery
   ): Promise<LiveActivitiesPayload> {
     const startedAt = Date.now();
-    const snapshot = await activitiesRepository.getLiveWorkspaceSnapshot(tenantId);
+    const [snapshot, catalog, recentActionCounts, ruleCounts] = await Promise.all([
+      activitiesRepository.getLiveWorkspaceSnapshot(tenantId),
+      universalIntegrations.listTenantCatalog(tenantId).catch(() => []),
+      prisma.pendingAgentAction
+        .groupBy({
+          by: ['appKey'],
+          where: { tenantId, status: 'EXECUTED' },
+          _count: { _all: true }
+        })
+        .catch(() => []),
+      prisma.automationRule
+        .findMany({
+          where: { tenantId, isActive: true },
+          select: { triggerAppKey: true, actionAppKey: true }
+        })
+        .catch(() => [])
+    ]);
     if (!snapshot) {
       throw AppError.notFound('Workspace not found', 'TENANT_NOT_FOUND');
     }
 
     const { channels, botConfig, pipeline } = snapshot;
 
-    const matchRatePct =
-      pipeline.activeLeadsCount > 0
-        ? Math.min(100, Math.round((pipeline.hotLeadsCount / pipeline.activeLeadsCount) * 100))
-        : 0;
+    const categoryWireColor = (category: string): string => {
+      switch (category) {
+        case 'MARKETING':
+          return '#2563EB';
+        case 'COMMUNICATION':
+          return '#16A34A';
+        case 'COMMERCE':
+          return '#EA580C';
+        case 'CRM':
+          return '#7C3AED';
+        default:
+          return '#0EA5E9';
+      }
+    };
 
-    const flows: LiveBotFlowItem[] = [
-      {
-        key: 'lead_fetch',
+    const actionCountMap = new Map<string, number>();
+    for (const row of recentActionCounts) {
+      const norm = row.appKey.toLowerCase().replace(/-/g, '_');
+      actionCountMap.set(norm, (actionCountMap.get(norm) ?? 0) + row._count._all);
+    }
+
+    const activeRuleCountMap = new Map<string, number>();
+    for (const rule of ruleCounts) {
+      for (const k of [rule.triggerAppKey, rule.actionAppKey]) {
+        const norm = k.toLowerCase().replace(/-/g, '_');
+        activeRuleCountMap.set(norm, (activeRuleCountMap.get(norm) ?? 0) + 1);
+      }
+    }
+
+    const connectedCatalog = catalog.filter((item) => item.connected);
+
+    const liveSummaries = await Promise.all(
+      connectedCatalog.slice(0, 8).map(async (app) => {
+        try {
+          const dash = await Promise.race([
+            appLiveDashboardService.getAppLiveDashboard(tenantId, app.appKey),
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), 2500))
+          ]);
+          return [app.appKey, dash] as const;
+        } catch (err) {
+          logger.debug({ err, appKey: app.appKey }, 'Optional live summary skipped in activities feed');
+          return [app.appKey, null] as const;
+        }
+      })
+    );
+    const liveDashByKey = new Map(liveSummaries);
+
+    const flows: LiveBotFlowItem[] = connectedCatalog.map((app) => {
+      const norm = app.appKey.toLowerCase().replace(/-/g, '_');
+      const liveDash = liveDashByKey.get(app.appKey);
+      const execCount = actionCountMap.get(norm) ?? 0;
+      const rulesCount = activeRuleCountMap.get(norm) ?? 0;
+      const firstKpi = liveDash?.kpis?.[0];
+      const metricValue = firstKpi
+        ? `${firstKpi.value}`
+        : execCount > 0
+          ? `${execCount} runs`
+          : rulesCount > 0
+            ? `${rulesCount} rules`
+            : 'Connected';
+
+      return {
+        key: app.appKey,
+        appKey: app.appKey,
         botName: 'Jeenu AI',
-        taskName: 'Lead Fetch',
-        channelKey: 'meta_ads',
-        integrationLabel: 'Meta Ads',
-        metricKind: 'count',
-        metricValue: `+${pipeline.leadsTodayCount}`,
-        connected: channels.metaConnected,
-        enabled: botConfig.autoOutreachEnabled,
-        wireColor: '#2563EB'
-      },
-      {
-        key: 'ad_chats',
+        taskName: app.category.charAt(0) + app.category.slice(1).toLowerCase(),
+        channelKey: app.appKey,
+        integrationLabel: app.displayName,
+        category: app.category,
+        logoUrl: app.logoUrl ?? null,
+        statusSummary: liveDash?.statusSummary ?? (app.accountLabel ? `Connected · ${app.accountLabel}` : 'Connected'),
+        metricKind: 'text',
+        metricValue,
+        connected: true,
+        enabled: app.skillEnabled !== false,
+        wireColor: categoryWireColor(app.category)
+      };
+    });
+
+    if (channels.upiConnected) {
+      flows.push({
+        key: 'upi_pay',
+        appKey: 'upi_pay',
         botName: 'Jeenu AI',
-        taskName: 'Ad Chats',
-        channelKey: 'whatsapp',
-        integrationLabel: 'WhatsApp',
-        metricKind: 'count',
-        metricValue: `+${pipeline.liveChatsCount}`,
-        connected: channels.whatsappConnected,
-        enabled: botConfig.aiCloserEnabled,
-        wireColor: '#16A34A'
-      },
-      {
-        key: 'pixel_sync',
-        botName: 'Jeenu AI',
-        taskName: 'Pixel Sync',
-        channelKey: 'instagram',
-        integrationLabel: 'Instagram',
-        metricKind: 'percent',
-        metricValue: `${matchRatePct}%`,
-        connected: channels.instagramConnected,
-        enabled: botConfig.aiCloserEnabled,
-        wireColor: '#2563EB'
-      },
-      {
-        key: 'conversion',
-        botName: 'Jeenu AI',
-        taskName: 'Dues Follow-Up',
-        channelKey: 'upi',
-        integrationLabel: 'UPI Pay',
+        taskName: 'Dues Sync',
+        channelKey: 'upi_pay',
+        integrationLabel: 'Direct UPI',
+        category: 'COMMERCE',
+        logoUrl: null,
+        statusSummary: `${formatPaiseToInr(pipeline.collectedTodayPaise)} collected today`,
         metricKind: 'paise',
         metricValue: formatPaiseToInr(pipeline.collectedTodayPaise),
         metricPaise: pipeline.collectedTodayPaise.toString(),
-        connected: channels.upiConnected,
+        connected: true,
         enabled: botConfig.autoRecoveryEnabled,
         wireColor: '#EA580C'
-      }
-    ];
+      });
+    }
 
     const movementEntries: Array<LiveMovementItem & { sortMs: number }> = [];
 

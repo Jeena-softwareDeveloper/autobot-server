@@ -1,9 +1,7 @@
 import { logger } from '../../config/logger.js';
 import { prisma } from '../../config/prisma.js';
 import { AppError } from '../../utils/appError.js';
-import { formatPaiseToInr } from '../../utils/upi.js';
-import { metaAdsService } from '../tenants/metaAds.service.js';
-import { getCompiledPieceMeta } from './compiledPieceLoader.js';
+import { getCompiledPieceMeta, type CompiledActionMeta } from './compiledPieceLoader.js';
 import { ensureEngineTablesOnce, universalIntegrations } from './universalIntegrations.js';
 
 export interface AppLiveDashboardItem {
@@ -21,6 +19,13 @@ export interface AppLiveDashboardItem {
   };
 }
 
+export interface AppLiveDashboardKpi {
+  label: string;
+  value: string;
+  subtext?: string;
+  tone?: 'default' | 'success' | 'warning';
+}
+
 export interface AppLiveDashboardPayload {
   appKey: string;
   displayName: string;
@@ -29,12 +34,7 @@ export interface AppLiveDashboardPayload {
   status: 'ACTIVE' | 'NEEDS_ATTENTION' | 'DISCONNECTED';
   statusSummary: string;
   syncedAt: string;
-  kpis: Array<{
-    label: string;
-    value: string;
-    subtext?: string;
-    tone?: 'default' | 'success' | 'warning';
-  }>;
+  kpis: AppLiveDashboardKpi[];
   sections: Array<{
     id: string;
     title: string;
@@ -54,7 +54,11 @@ export interface AppLiveDashboardPayload {
   }>;
 }
 
-const MONETARY_FIELD_REGEX = /(balance|amount|budget|spend|revenue|credits|wallet|total|price|due)/i;
+const READ_ACTION_REGEX = /^(get|list|find|search|fetch|read)[_-]/i;
+const SUMMARY_ACTION_REGEX = /(summary|profile|balance|overview|account|metrics|stats)/i;
+const TOGGLE_ACTION_REGEX = /^(toggle|pause|resume|update_.*status|set_.*status)/i;
+const MONETARY_FIELD_REGEX =
+  /(budget|daily_budget|lifetime_budget|balance|spend|amount|revenue|total|credits|wallet|price|due)/i;
 
 function currencySymbolFor(currency?: string | null): string {
   const code = (currency ?? 'INR').toUpperCase();
@@ -70,18 +74,7 @@ function formatMoneyMajor(amount: number, currency?: string | null): string {
   if (!Number.isFinite(amount)) {
     return `${sym}0`;
   }
-  const rounded = Math.round(amount);
-  return `${sym}${rounded.toLocaleString('en-IN')}`;
-}
-
-function formatMoneyMinor(minorStr: string | number | null | undefined, currency?: string | null): string {
-  const sym = currencySymbolFor(currency);
-  const num = Number(minorStr);
-  if (!Number.isFinite(num) || num <= 0) {
-    return `${sym}0`;
-  }
-  const major = Math.round(num / 100);
-  return `${sym}${major.toLocaleString('en-IN')}`;
+  return `${sym}${Math.round(amount).toLocaleString('en-IN')}`;
 }
 
 function summarizePayload(payload: unknown): string | undefined {
@@ -101,7 +94,19 @@ function extractArrayItems(raw: unknown): Array<Record<string, unknown>> {
   }
   if (raw && typeof raw === 'object') {
     const rec = raw as Record<string, unknown>;
-    for (const key of ['data', 'items', 'records', 'rows', 'orders', 'results', 'media', 'forms', 'pages']) {
+    for (const key of [
+      'items',
+      'data',
+      'records',
+      'rows',
+      'campaigns',
+      'conversations',
+      'orders',
+      'results',
+      'media',
+      'forms',
+      'pages'
+    ]) {
       if (Array.isArray(rec[key])) {
         return (rec[key] as unknown[]).filter(
           (x): x is Record<string, unknown> => Boolean(x && typeof x === 'object')
@@ -128,7 +133,7 @@ function extractMonetaryMetrics(
     if (depth > 2 || found.length >= maxItems) return;
     for (const [key, val] of Object.entries(obj)) {
       if (found.length >= maxItems) break;
-      if (val === null || val === undefined) continue;
+      if (val === null || val === undefined || key === 'kpis' || key === 'items') continue;
 
       if (typeof val === 'number' || (typeof val === 'string' && /^-?\d+(\.\d+)?$/.test(val.trim()))) {
         if (MONETARY_FIELD_REGEX.test(key) && !/id$|count$|limit$/i.test(key)) {
@@ -159,6 +164,17 @@ function extractMonetaryMetrics(
 
   scan(source as Record<string, unknown>, 0);
   return found;
+}
+
+function resolveStatusTone(rawStatus?: string): 'success' | 'warning' | 'muted' {
+  const s = (rawStatus ?? '').toUpperCase();
+  if (/ACTIVE|ENABLED|LIVE|OPEN|PAID|RUNNING|CONNECTED|SUCCESS/.test(s)) {
+    return 'success';
+  }
+  if (/PAUSED|PENDING|UNREAD|WARNING|REVIEW|DUE|NEEDS_ATTENTION/.test(s)) {
+    return 'warning';
+  }
+  return 'muted';
 }
 
 function collectJeenuProvenance(
@@ -240,6 +256,14 @@ function isCreatedByJeenu(
     }
   }
   return false;
+}
+
+interface CandidateReadAction {
+  key: string;
+  name: string;
+  isSummary: boolean;
+  compiledProps?: Record<string, { type: string; required: boolean }>;
+  requiredPropKeys: string[];
 }
 
 export class AppLiveDashboardService {
@@ -345,456 +369,234 @@ export class AppLiveDashboardService {
     const baseStatus: AppLiveDashboardPayload['status'] =
       catalogEntry.skillEnabled === false ? 'NEEDS_ATTENTION' : 'ACTIVE';
 
-    // Meta Ads Live Campaign, Ad Sets Budget & Ad Account Insights dashboard
-    if (reqCanonical === 'meta_ads') {
-      const [campaignResult, metaLeadsCount, activeMetaLeads] = await Promise.all([
-        metaAdsService.listCampaigns(tenantId).catch((err) => {
-          logger.warn({ err, tenantId }, 'Failed fetching Meta Ad campaigns for live dashboard');
-          return { connected: true, adAccountId: null, campaigns: [] };
-        }),
-        prisma.lead.count({
-          where: {
-            tenantId,
-            source: { code: { in: ['META_ADS', 'meta_ads', 'FACEBOOK_LEADS', 'facebook_leads'] } }
-          }
-        }),
-        prisma.lead.count({
-          where: {
-            tenantId,
-            status: 'HOT',
-            source: { code: { in: ['META_ADS', 'meta_ads', 'FACEBOOK_LEADS', 'facebook_leads'] } }
-          }
-        })
-      ]);
+    // Discover toggle action generically across piece actions (curated or compiled)
+    const detectedToggleAction = catalogEntry.actions.find((a) => TOGGLE_ACTION_REGEX.test(a.key));
 
-      const campaigns = campaignResult.campaigns;
-      const activeCampaigns = campaigns.filter((c) => c.status === 'ACTIVE');
-
-      let accountCurrency = 'INR';
-      let accountBalanceMajor = 0;
-      let accountSpentMajor = 0;
-      let todaySpendMajor = 0;
-      let todayClicks = 0;
-      let todayReach = 0;
-
-      interface MetaAdSetNode {
-        id: string;
-        campaign_id?: string;
-        daily_budget?: string;
-        lifetime_budget?: string;
-        status?: string;
-      }
-      const adSetsByCampaign = new Map<string, MetaAdSetNode[]>();
-      const campaignSpendByCampaign = new Map<string, { spend: number; clicks: number; reach: number }>();
-
-      if (campaignResult.adAccountId) {
-        const creds = await universalIntegrations.getValidCredentials(tenantId, 'meta_ads');
-        if (creds?.accessToken) {
-          const tokenParam = `access_token=${encodeURIComponent(creds.accessToken)}`;
-          const acctIdEnc = encodeURIComponent(campaignResult.adAccountId);
-
-          const [acctRes, adSetsRes, todayInsRes, campInsRes] = await Promise.allSettled([
-            fetch(
-              `https://graph.facebook.com/v21.0/${acctIdEnc}?fields=balance,amount_spent,spend_cap,currency,name&${tokenParam}`,
-              { method: 'GET', signal: AbortSignal.timeout(5000) }
-            ),
-            fetch(
-              `https://graph.facebook.com/v21.0/${acctIdEnc}/adsets?fields=id,name,campaign_id,daily_budget,lifetime_budget,status&limit=100&${tokenParam}`,
-              { method: 'GET', signal: AbortSignal.timeout(5000) }
-            ),
-            fetch(
-              `https://graph.facebook.com/v21.0/${acctIdEnc}/insights?fields=spend,reach,impressions,clicks&date_preset=today&${tokenParam}`,
-              { method: 'GET', signal: AbortSignal.timeout(5000) }
-            ),
-            fetch(
-              `https://graph.facebook.com/v21.0/${acctIdEnc}/insights?level=campaign&fields=campaign_id,spend,reach,clicks&date_preset=maximum&limit=50&${tokenParam}`,
-              { method: 'GET', signal: AbortSignal.timeout(5000) }
-            )
-          ]);
-
-          if (acctRes.status === 'fulfilled' && acctRes.value.ok) {
-            const acctJson = (await acctRes.value.json().catch(() => ({}))) as {
-              balance?: string;
-              amount_spent?: string;
-              currency?: string;
-            };
-            if (acctJson.currency) accountCurrency = acctJson.currency;
-            if (acctJson.balance) {
-              accountBalanceMajor = Math.round((Number(acctJson.balance) || 0) / 100);
-            }
-            if (acctJson.amount_spent) {
-              accountSpentMajor = Math.round((Number(acctJson.amount_spent) || 0) / 100);
-            }
-          }
-
-          if (adSetsRes.status === 'fulfilled' && adSetsRes.value.ok) {
-            const adSetsJson = (await adSetsRes.value.json().catch(() => ({}))) as {
-              data?: MetaAdSetNode[];
-            };
-            for (const adSet of adSetsJson.data ?? []) {
-              if (!adSet.campaign_id) continue;
-              const arr = adSetsByCampaign.get(adSet.campaign_id) ?? [];
-              arr.push(adSet);
-              adSetsByCampaign.set(adSet.campaign_id, arr);
-            }
-          }
-
-          if (todayInsRes.status === 'fulfilled' && todayInsRes.value.ok) {
-            const insJson = (await todayInsRes.value.json().catch(() => ({}))) as {
-              data?: Array<{ spend?: string; clicks?: string; reach?: string }>;
-            };
-            const first = insJson.data?.[0];
-            if (first?.spend) todaySpendMajor = Number(first.spend) || 0;
-            if (first?.clicks) todayClicks = Number(first.clicks) || 0;
-            if (first?.reach) todayReach = Number(first.reach) || 0;
-          }
-
-          if (campInsRes.status === 'fulfilled' && campInsRes.value.ok) {
-            const cInsJson = (await campInsRes.value.json().catch(() => ({}))) as {
-              data?: Array<{ campaign_id?: string; spend?: string; clicks?: string; reach?: string }>;
-            };
-            for (const row of cInsJson.data ?? []) {
-              if (!row.campaign_id) continue;
-              campaignSpendByCampaign.set(row.campaign_id, {
-                spend: Number(row.spend) || 0,
-                clicks: Number(row.clicks) || 0,
-                reach: Number(row.reach) || 0
-              });
-            }
-          }
-        }
-      }
-
-      const resolveCampaignBudget = (c: (typeof campaigns)[number]): {
-        dailyInr: number;
-        lifetimeInr: number;
-        label: string;
-        sourceLabel: string;
-      } => {
-        const campDaily = (Number(c.dailyBudgetMinor) || 0) / 100;
-        const campLife = (Number(c.lifetimeBudgetMinor) || 0) / 100;
-        if (campDaily > 0) {
-          return {
-            dailyInr: campDaily,
-            lifetimeInr: campLife,
-            label: `${formatMoneyMajor(campDaily, accountCurrency)}/day`,
-            sourceLabel: 'Campaign daily'
-          };
-        }
-
-        const sets = adSetsByCampaign.get(c.id) ?? [];
-        const preferredSets =
-          c.status === 'ACTIVE' && sets.some((s) => s.status === 'ACTIVE')
-            ? sets.filter((s) => s.status === 'ACTIVE')
-            : sets;
-
-        const adSetDaily = preferredSets.reduce(
-          (sum, s) => sum + (Number(s.daily_budget) || 0) / 100,
-          0
-        );
-        if (adSetDaily > 0) {
-          return {
-            dailyInr: adSetDaily,
-            lifetimeInr: 0,
-            label: `${formatMoneyMajor(adSetDaily, accountCurrency)}/day`,
-            sourceLabel: `${preferredSets.length} ad set${preferredSets.length === 1 ? '' : 's'}`
-          };
-        }
-
-        const adSetLife = preferredSets.reduce(
-          (sum, s) => sum + (Number(s.lifetime_budget) || 0) / 100,
-          0
-        );
-        if (campLife > 0 || adSetLife > 0) {
-          const totalLife = campLife > 0 ? campLife : adSetLife;
-          return {
-            dailyInr: 0,
-            lifetimeInr: totalLife,
-            label: `${formatMoneyMajor(totalLife, accountCurrency)} lifetime`,
-            sourceLabel: 'Lifetime budget'
-          };
-        }
-
-        return {
-          dailyInr: 0,
-          lifetimeInr: 0,
-          label: 'Budget not set',
-          sourceLabel: 'No budget'
-        };
-      };
-
-      const totalActiveDailyBudget = activeCampaigns.reduce(
-        (sum, c) => sum + resolveCampaignBudget(c).dailyInr,
-        0
-      );
-
-      const statusSummary =
-        campaigns.length > 0
-          ? `${activeCampaigns.length} Live · ${campaigns.length} Campaigns · ${formatMoneyMajor(totalActiveDailyBudget, accountCurrency)}/day active`
-          : 'Connected · Ready to launch your first Meta Ad campaign';
-
-      const sym = currencySymbolFor(accountCurrency);
-
-      return {
-        appKey: catalogEntry.appKey,
-        displayName: catalogEntry.displayName,
-        category: catalogEntry.category,
-        logoUrl: catalogEntry.logoUrl ?? null,
-        status: baseStatus,
-        statusSummary,
-        syncedAt,
-        kpis: [
-          {
-            label: 'Active Daily Budget',
-            value: `${formatMoneyMajor(totalActiveDailyBudget, accountCurrency)}/d`,
-            subtext: `${activeCampaigns.length} live of ${campaigns.length} total`,
-            tone: totalActiveDailyBudget > 0 ? 'success' : 'default'
-          },
-          {
-            label: 'Total Spend',
-            value:
-              accountSpentMajor > 0
-                ? formatMoneyMajor(accountSpentMajor, accountCurrency)
-                : formatMoneyMajor(todaySpendMajor, accountCurrency),
-            subtext:
-              accountBalanceMajor > 0
-                ? `Bal: ${sym}${accountBalanceMajor.toLocaleString('en-IN')}`
-                : `Today: ${formatMoneyMajor(todaySpendMajor, accountCurrency)}`,
-            tone: 'default'
-          },
-          {
-            label: 'Live Campaigns',
-            value: String(activeCampaigns.length),
-            subtext: campaignResult.adAccountId ?? 'Meta Ad Account',
-            tone: activeCampaigns.length > 0 ? 'success' : 'default'
-          },
-          {
-            label: 'Reach / Clicks',
-            value: todayReach > 0 ? todayReach.toLocaleString('en-IN') : String(todayClicks),
-            subtext: `${todayClicks} clicks · ${metaLeadsCount} leads (${activeMetaLeads} hot)`,
-            tone: todayReach > 0 || metaLeadsCount > 0 ? 'success' : 'default'
-          }
-        ],
-        sections: [
-          {
-            id: 'campaigns',
-            title: 'Meta Ad Campaigns',
-            emptyText: 'No Meta Ad campaigns found yet. Tap "Launch New Meta Ad" or Ask AI below.',
-            items: campaigns.map((c) => {
-              const state: 'ACTIVE' | 'PAUSED' = c.status === 'ACTIVE' ? 'ACTIVE' : 'PAUSED';
-              const budgetInfo = resolveCampaignBudget(c);
-              const campInsights = campaignSpendByCampaign.get(c.id);
-              const objLabel = c.objective ? c.objective.replace(/^OUTCOME_/, '') : 'CAMPAIGN';
-              const spentLabel = campInsights
-                ? formatMoneyMajor(campInsights.spend, accountCurrency)
-                : `${sym}0`;
-
-              const metrics: Array<{ label: string; value: string }> = [
-                { label: 'Budget', value: budgetInfo.label },
-                { label: 'Spent', value: spentLabel }
-              ];
-              if (campInsights && (campInsights.clicks > 0 || campInsights.reach > 0)) {
-                metrics.push({
-                  label: 'Clicks / Reach',
-                  value: `${campInsights.clicks} / ${campInsights.reach.toLocaleString('en-IN')}`
-                });
-              } else {
-                metrics.push({ label: 'ID', value: `...${c.id.slice(-6)}` });
-              }
-
-              return {
-                id: c.id,
-                title: c.name,
-                subtitle: `${objLabel} · ${budgetInfo.label}`,
-                statusBadge: c.effectiveStatus ?? state,
-                statusTone: state === 'ACTIVE' ? 'success' : 'warning',
-                createdByJeenu: isCreatedByJeenu(jeenuProvenance, c.id, c.name),
-                metrics,
-                toggleAction: {
-                  actionKey: 'toggle_campaign_status',
-                  targetId: c.id,
-                  currentState: state
-                }
-              };
-            })
-          }
-        ],
-        recentExecutions,
-        quickPrompts: [
-          { label: 'Launch New Meta Ad', prompt: 'Create and launch a new Meta Ad campaign' },
-          { label: 'Check Ad Performance', prompt: 'Show performance and budget summary of my Meta Ads' },
-          { label: 'Lead Follow-Up Automation', prompt: 'When a new Meta Lead arrives, auto-reply on WhatsApp' }
-        ]
-      };
-    }
-
-    // WhatsApp Business Live Conversations & Automations dashboard
-    if (reqCanonical === 'whatsapp') {
-      const [conversations, activeChatsCount, messagesTodayCount, duesSentCount] = await Promise.all([
-        prisma.conversation.findMany({
-          where: { tenantId },
-          orderBy: { updatedAt: 'desc' },
-          take: 10,
-          include: {
-            lead: {
-              select: { contactName: true, contactPhone: true, status: true }
-            }
-          }
-        }),
-        prisma.conversation.count({
-          where: { tenantId, unreadCount: { gt: 0 } }
-        }),
-        prisma.message.count({
-          where: {
-            conversation: { tenantId },
-            createdAt: { gte: new Date(Date.now() - 24 * 60 * 60 * 1000) }
-          }
-        }),
-        prisma.recoveryLog.count({
-          where: { tenantId, channel: 'WHATSAPP' }
-        })
-      ]);
-
-      return {
-        appKey: catalogEntry.appKey,
-        displayName: catalogEntry.displayName,
-        category: catalogEntry.category,
-        logoUrl: catalogEntry.logoUrl ?? null,
-        status: baseStatus,
-        statusSummary: `${conversations.length} Active Threads · ${messagesTodayCount} msgs in 24h`,
-        syncedAt,
-        kpis: [
-          {
-            label: '24h Messages',
-            value: String(messagesTodayCount),
-            tone: messagesTodayCount > 0 ? 'success' : 'default'
-          },
-          {
-            label: 'Unread Threads',
-            value: String(activeChatsCount),
-            tone: activeChatsCount > 0 ? 'warning' : 'success'
-          },
-          {
-            label: 'Dues Reminders',
-            value: String(duesSentCount)
-          },
-          {
-            label: '24/7 Rules',
-            value: String(automationRows.filter((r) => r.isActive).length)
-          }
-        ],
-        sections: [
-          {
-            id: 'threads',
-            title: 'Recent WhatsApp Threads',
-            emptyText: 'No recent WhatsApp customer threads yet.',
-            items: conversations.map((c) => ({
-              id: c.id,
-              title: c.lead.contactName,
-              subtitle: c.lastMessagePreview ?? c.lead.contactPhone,
-              statusBadge: c.unreadCount > 0 ? `${c.unreadCount} unread` : c.lead.status,
-              statusTone: c.unreadCount > 0 ? 'warning' : 'success',
-              createdByJeenu: isCreatedByJeenu(jeenuProvenance, c.id, c.lead.contactName)
-            }))
-          },
-          {
-            id: 'automations',
-            title: 'WhatsApp 24/7 Automations',
-            emptyText: 'No automated WhatsApp workflows active yet.',
-            items: automationRows.map((rule) => ({
-              id: rule.id,
-              title: rule.name,
-              subtitle: `${rule.triggerAppKey}.${rule.triggerKey} → ${rule.actionAppKey}.${rule.actionKey}`,
-              statusBadge: rule.isActive ? `Active (${rule.runCount} runs)` : 'Paused',
-              statusTone: rule.isActive ? 'success' : 'muted',
-              createdByJeenu: true
-            }))
-          }
-        ],
-        recentExecutions,
-        quickPrompts: [
-          { label: 'Send Customer Broadcast', prompt: 'Send a WhatsApp update to recent leads' },
-          { label: 'Check Unread Replies', prompt: 'Summarize unread WhatsApp customer chats' },
-          { label: 'Auto-Reply Rule', prompt: 'Set up an automatic WhatsApp follow-up rule' }
-        ]
-      };
-    }
-
-    // Universal compiled-piece live dashboard for ALL remaining 775+ apps
+    // Build generic list of candidate read actions from piece adapter + compiled catalog
+    const resolvedPiece = universalIntegrations.resolvePiece(catalogEntry.appKey);
     const compiledMeta = getCompiledPieceMeta(catalogEntry.appKey);
-    const liveItems: AppLiveDashboardItem[] = [];
-    let extractedKpiMonetary: Array<{ label: string; value: string }> = [];
 
-    // Probe a safe zero-required-prop read action if available (e.g. list_managed_pages, list_orders, get_balance)
-    if (compiledMeta) {
-      const safeReadAction = compiledMeta.actions.find((a) => {
-        if (!/^(list|get|fetch)[_-]/i.test(a.key)) {
-          return false;
-        }
-        const requiredProps = Object.values(a.props).filter(
-          (p) => p && p.required && p.type !== 'MARKDOWN'
-        );
-        return requiredProps.length === 0;
+    const candidates: CandidateReadAction[] = [];
+    const seenKeys = new Set<string>();
+
+    const registerCandidate = (key: string, name: string, requiredPropKeys: string[], compiledProps?: Record<string, { type: string; required: boolean }>) => {
+      if (seenKeys.has(key) || !READ_ACTION_REGEX.test(key)) return;
+      seenKeys.add(key);
+      candidates.push({
+        key,
+        name,
+        isSummary: SUMMARY_ACTION_REGEX.test(key),
+        compiledProps,
+        requiredPropKeys
       });
+    };
 
-      if (safeReadAction) {
-        try {
-          const probeRes = await Promise.race([
-            universalIntegrations.executeAction(tenantId, catalogEntry.appKey, safeReadAction.key, {}),
-            new Promise<null>((resolve) => setTimeout(() => resolve(null), 5000))
-          ]);
-          const topMonetary = extractMonetaryMetrics(probeRes, 'INR', 2);
-          if (topMonetary.length > 0) {
-            extractedKpiMonetary = topMonetary.map((m) => ({ label: m.label, value: m.value }));
+    if (resolvedPiece?.kind === 'curated') {
+      for (const a of resolvedPiece.piece.actions) {
+        const requiredKeys: string[] = [];
+        for (const [k, field] of Object.entries(a.inputSchema.shape)) {
+          if (field && typeof (field as { isOptional?: () => boolean }).isOptional === 'function') {
+            if (!(field as { isOptional: () => boolean }).isOptional()) {
+              requiredKeys.push(k);
+            }
           }
+        }
+        registerCandidate(a.key, a.name, requiredKeys);
+      }
+    }
 
-          const rows = extractArrayItems(probeRes).slice(0, 12);
-          for (let i = 0; i < rows.length; i += 1) {
-            const row = rows[i]!;
-            const id = String(row['id'] ?? row['key'] ?? row['uuid'] ?? i);
-            const title = String(
-              row['name'] ?? row['title'] ?? row['subject'] ?? row['email'] ?? row['caption'] ?? `Item #${i + 1}`
-            ).slice(0, 90);
-            const subtitle = summarizePayload(row);
-            const statusVal =
-              typeof row['status'] === 'string'
+    for (const cAct of compiledMeta?.actions ?? []) {
+      const reqProps = Object.entries(cAct.props)
+        .filter(([, p]) => p && p.required && p.type !== 'MARKDOWN')
+        .map(([k]) => k);
+      registerCandidate(cAct.key, cAct.name, reqProps, cAct.props as Record<string, { type: string; required: boolean }>);
+    }
+
+    // Prioritize: zero-required-prop actions first, summary actions before list actions, or single dropdown auto-resolvable
+    const zeroPropSummary = candidates.find((c) => c.isSummary && c.requiredPropKeys.length === 0);
+    const zeroPropLists = candidates.filter((c) => !c.isSummary && c.requiredPropKeys.length === 0);
+    const dropdownResolvableLists = candidates.filter(
+      (c) =>
+        !c.isSummary &&
+        c.requiredPropKeys.length === 1 &&
+        c.compiledProps?.[c.requiredPropKeys[0]!]?.type === 'DROPDOWN'
+    );
+
+    const chosenActions: Array<{ candidate: CandidateReadAction; inputs: Record<string, unknown> }> = [];
+    if (zeroPropSummary) {
+      chosenActions.push({ candidate: zeroPropSummary, inputs: {} });
+    }
+    if (zeroPropLists.length > 0) {
+      chosenActions.push({ candidate: zeroPropLists[0]!, inputs: {} });
+    } else if (dropdownResolvableLists.length > 0) {
+      const targetList = dropdownResolvableLists[0]!;
+      const propKey = targetList.requiredPropKeys[0]!;
+      try {
+        const optRes = await Promise.race([
+          universalIntegrations.resolvePropOptions(
+            tenantId,
+            catalogEntry.appKey,
+            targetList.key,
+            propKey,
+            {}
+          ),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 2500))
+        ]);
+        const firstVal = optRes?.options?.[0]?.value;
+        if (firstVal !== undefined && firstVal !== null && firstVal !== '') {
+          chosenActions.push({ candidate: targetList, inputs: { [propKey]: firstVal } });
+        }
+      } catch {
+        // Skip optional dropdown probe failure cleanly
+      }
+    }
+
+    // Execute up to 2 selected read actions concurrently with 4s timeout guard
+    const probedResults: Array<{ action: CandidateReadAction; payload: Record<string, unknown> }> = [];
+    if (chosenActions.length > 0) {
+      const settled = await Promise.allSettled(
+        chosenActions.slice(0, 2).map(async ({ candidate, inputs }) => {
+          const out = await Promise.race([
+            universalIntegrations.executeAction(tenantId, catalogEntry.appKey, candidate.key, inputs),
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000))
+          ]);
+          if (out && typeof out === 'object') {
+            return { action: candidate, payload: out };
+          }
+          return null;
+        })
+      );
+      for (const item of settled) {
+        if (item.status === 'fulfilled' && item.value) {
+          probedResults.push(item.value);
+        }
+      }
+    }
+
+    let adapterStatusSummary: string | null = null;
+    let adapterKpis: AppLiveDashboardKpi[] = [];
+    let extractedMonetaryKpis: Array<{ label: string; value: string }> = [];
+    let primarySectionTitle = `Live ${catalogEntry.displayName} Activity`;
+    const liveItems: AppLiveDashboardItem[] = [];
+
+    for (const { action, payload } of probedResults) {
+      if (typeof payload['statusSummary'] === 'string' && payload['statusSummary'].trim()) {
+        adapterStatusSummary = payload['statusSummary'].trim();
+      }
+      if (typeof payload['sectionTitle'] === 'string' && payload['sectionTitle'].trim()) {
+        primarySectionTitle = payload['sectionTitle'].trim();
+      }
+
+      if (Array.isArray(payload['kpis']) && payload['kpis'].length > 0 && adapterKpis.length === 0) {
+        adapterKpis = (payload['kpis'] as Array<Record<string, unknown>>)
+          .filter((k) => k && typeof k['label'] === 'string' && typeof k['value'] === 'string')
+          .slice(0, 4)
+          .map((k) => ({
+            label: String(k['label']),
+            value: String(k['value']),
+            ...(typeof k['subtext'] === 'string' ? { subtext: k['subtext'] } : {}),
+            tone:
+              k['tone'] === 'success' || k['tone'] === 'warning' || k['tone'] === 'default'
+                ? k['tone']
+                : 'default'
+          }));
+      }
+
+      if (extractedMonetaryKpis.length === 0) {
+        const topCurrency = typeof payload['currency'] === 'string' ? payload['currency'] : 'INR';
+        const mon = extractMonetaryMetrics(payload, topCurrency, 2);
+        if (mon.length > 0) {
+          extractedMonetaryKpis = mon.map((m) => ({ label: m.label, value: m.value }));
+        }
+      }
+
+      const rows = extractArrayItems(payload).slice(0, 20);
+      if (rows.length > 0 && liveItems.length === 0) {
+        for (let i = 0; i < rows.length; i += 1) {
+          const row = rows[i]!;
+          const id = String(row['id'] ?? row['key'] ?? row['uuid'] ?? `${action.key}-${i}`);
+          const itemTitle = String(
+            row['title'] ??
+              row['name'] ??
+              row['subject'] ??
+              row['contactName'] ??
+              row['email'] ??
+              row['caption'] ??
+              `Item #${i + 1}`
+          ).slice(0, 95);
+          const subtitle =
+            typeof row['subtitle'] === 'string' && row['subtitle'].trim()
+              ? row['subtitle'].trim()
+              : summarizePayload(row);
+          const rawStatus =
+            typeof row['effective_status'] === 'string'
+              ? row['effective_status']
+              : typeof row['status'] === 'string'
                 ? row['status']
                 : typeof row['media_type'] === 'string'
                   ? row['media_type']
                   : undefined;
-            const rowCurrency = typeof row['currency'] === 'string' ? row['currency'] : 'INR';
-            const rowMonetary = extractMonetaryMetrics(row, rowCurrency, 2).map((m) => ({
-              label: m.label,
-              value: m.value
-            }));
 
-            liveItems.push({
-              id,
-              title,
-              createdByJeenu: isCreatedByJeenu(jeenuProvenance, id, title),
-              ...(subtitle ? { subtitle } : {}),
-              ...(statusVal ? { statusBadge: statusVal, statusTone: 'muted' } : {}),
-              ...(rowMonetary.length > 0 ? { metrics: rowMonetary } : {})
-            });
+          const rowCurrency = typeof row['currency'] === 'string' ? row['currency'] : 'INR';
+          const metrics: Array<{ label: string; value: string }> = [];
+
+          if (typeof row['budget'] === 'string' && row['budget'].trim()) {
+            metrics.push({ label: 'Budget', value: row['budget'].trim() });
+          } else {
+            const mon = extractMonetaryMetrics(row, rowCurrency, 2);
+            for (const m of mon) {
+              metrics.push({ label: m.label, value: m.value });
+            }
           }
-        } catch (err) {
-          logger.debug(
-            { err, appKey: catalogEntry.appKey, actionKey: safeReadAction.key },
-            'Optional universal live probe skipped'
-          );
+          if (typeof row['spend'] === 'number' && !metrics.some((m) => /spend/i.test(m.label))) {
+            metrics.push({ label: 'Spent', value: formatMoneyMajor(row['spend'], rowCurrency) });
+          }
+          if (typeof row['clicks'] === 'number' && typeof row['reach'] === 'number' && (row['clicks'] > 0 || row['reach'] > 0)) {
+            metrics.push({
+              label: 'Clicks / Reach',
+              value: `${row['clicks']} / ${Number(row['reach']).toLocaleString('en-IN')}`
+            });
+          } else if (metrics.length < 3 && id.length >= 6 && !id.startsWith(`${action.key}-`)) {
+            metrics.push({ label: 'ID', value: `...${id.slice(-6)}` });
+          }
+
+          const rawToggleState =
+            typeof row['status'] === 'string'
+              ? row['status'].toUpperCase()
+              : typeof rawStatus === 'string'
+                ? rawStatus.toUpperCase()
+                : '';
+          const toggleAction =
+            detectedToggleAction && (rawToggleState === 'ACTIVE' || rawToggleState === 'PAUSED')
+              ? {
+                  actionKey: detectedToggleAction.key,
+                  targetId: id,
+                  currentState: rawToggleState as 'ACTIVE' | 'PAUSED'
+                }
+              : undefined;
+
+          liveItems.push({
+            id,
+            title: itemTitle,
+            ...(subtitle ? { subtitle } : {}),
+            ...(rawStatus ? { statusBadge: rawStatus, statusTone: resolveStatusTone(rawStatus) } : {}),
+            createdByJeenu: isCreatedByJeenu(jeenuProvenance, id, itemTitle),
+            ...(metrics.length > 0 ? { metrics: metrics.slice(0, 3) } : {}),
+            ...(toggleAction ? { toggleAction } : {})
+          });
         }
       }
     }
 
     // Fallback monetary inspection from latest executed action logs
-    if (extractedKpiMonetary.length === 0) {
+    if (adapterKpis.length === 0 && extractedMonetaryKpis.length === 0) {
       for (const ex of executedRows) {
         const fromExec = [
           ...extractMonetaryMetrics(ex.resultJson, 'INR', 2),
           ...extractMonetaryMetrics(ex.payloadJson, 'INR', 2)
         ];
         if (fromExec.length > 0) {
-          extractedKpiMonetary = fromExec.slice(0, 2).map((m) => ({ label: m.label, value: m.value }));
+          extractedMonetaryKpis = fromExec.slice(0, 2).map((m) => ({ label: m.label, value: m.value }));
           break;
         }
       }
@@ -802,19 +604,60 @@ export class AppLiveDashboardService {
 
     const totalRuns = automationRows.reduce((sum, r) => sum + r.runCount, 0);
     const activeRules = automationRows.filter((r) => r.isActive).length;
+
     const statusSummary =
-      liveItems.length > 0
+      adapterStatusSummary ??
+      (liveItems.length > 0
         ? `Synced ${liveItems.length} live items · ${recentExecutions.length} bot actions`
         : recentExecutions.length > 0 || activeRules > 0
           ? `${recentExecutions.length} recent actions · ${activeRules} active automations`
-          : `Connected as ${catalogEntry.accountLabel ?? catalogEntry.displayName}`;
+          : `Connected as ${catalogEntry.accountLabel ?? catalogEntry.displayName}`);
+
+    const kpis: AppLiveDashboardKpi[] =
+      adapterKpis.length > 0
+        ? adapterKpis
+        : [
+            {
+              label: 'Connection',
+              value: baseStatus === 'ACTIVE' ? 'Active' : 'Paused',
+              subtext: catalogEntry.accountLabel ?? undefined,
+              tone: baseStatus === 'ACTIVE' ? 'success' : 'warning'
+            },
+            extractedMonetaryKpis[0]
+              ? {
+                  label: extractedMonetaryKpis[0].label,
+                  value: extractedMonetaryKpis[0].value,
+                  tone: 'success'
+                }
+              : {
+                  label: 'Actions Run',
+                  value: String(recentExecutions.length),
+                  subtext: `${pendingRows.filter((p) => p.status === 'PENDING').length} pending`
+                },
+            extractedMonetaryKpis[1]
+              ? {
+                  label: extractedMonetaryKpis[1].label,
+                  value: extractedMonetaryKpis[1].value,
+                  tone: 'default'
+                }
+              : {
+                  label: '24/7 Rules',
+                  value: String(activeRules),
+                  subtext: `${totalRuns} total runs`
+                },
+            {
+              label: 'Capabilities',
+              value: String(catalogEntry.actions.length),
+              subtext: `${catalogEntry.triggers?.length ?? 0} triggers`
+            }
+          ];
 
     const sections: AppLiveDashboardPayload['sections'] = [
       ...(liveItems.length > 0
         ? [
             {
               id: 'live_items',
-              title: `Live ${catalogEntry.displayName} Data`,
+              title: primarySectionTitle,
               emptyText: `No live items returned from ${catalogEntry.displayName}.`,
               items: liveItems
             }
@@ -835,61 +678,13 @@ export class AppLiveDashboardService {
       }
     ];
 
-    const kpis: AppLiveDashboardPayload['kpis'] = [
-      {
-        label: 'Connection',
-        value: baseStatus === 'ACTIVE' ? 'Active' : 'Paused',
-        subtext: catalogEntry.accountLabel ?? undefined,
-        tone: baseStatus === 'ACTIVE' ? 'success' : 'warning'
-      },
-      extractedKpiMonetary[0]
-        ? {
-            label: extractedKpiMonetary[0].label,
-            value: extractedKpiMonetary[0].value,
-            tone: 'success'
-          }
-        : {
-            label: 'Actions Run',
-            value: String(recentExecutions.length),
-            subtext: `${pendingRows.filter((p) => p.status === 'PENDING').length} pending`
-          },
-      extractedKpiMonetary[1]
-        ? {
-            label: extractedKpiMonetary[1].label,
-            value: extractedKpiMonetary[1].value,
-            tone: 'default'
-          }
-        : {
-            label: '24/7 Rules',
-            value: String(activeRules),
-            subtext: `${totalRuns} total runs`
-          },
-      {
-        label: 'Capabilities',
-        value: String(catalogEntry.actions.length),
-        subtext: `${catalogEntry.triggers?.length ?? 0} triggers`
-      }
-    ];
-
-    if (/razorpay|stripe|upi/i.test(reqCanonical)) {
-      const paidTodayAgg = await prisma.paymentLink.count({
-        where: { tenantId, status: 'PAID' }
-      });
-      kpis[1] = {
-        label: 'Paid Links',
-        value: String(paidTodayAgg),
-        tone: paidTodayAgg > 0 ? 'success' : 'default'
-      };
-      const dueAgg = await prisma.invoice.aggregate({
-        where: { tenantId, status: { in: ['SENT', 'PARTIALLY_PAID', 'OVERDUE'] } },
-        _sum: { totalPaise: true }
-      });
-      kpis[2] = {
-        label: 'Pending Dues',
-        value: formatPaiseToInr(dueAgg?._sum?.totalPaise ?? 0n),
-        tone: 'default'
-      };
-    }
+    const actionQuickPrompts = catalogEntry.actions
+      .filter((a) => !TOGGLE_ACTION_REGEX.test(a.key))
+      .slice(0, 2)
+      .map((a) => ({
+        label: a.name.slice(0, 32),
+        prompt: `Use ${catalogEntry.displayName} to run "${a.name}" (${a.key})`
+      }));
 
     return {
       appKey: catalogEntry.appKey,
@@ -903,14 +698,7 @@ export class AppLiveDashboardService {
       sections,
       recentExecutions,
       quickPrompts: [
-        {
-          label: `Run ${catalogEntry.displayName} Action`,
-          prompt: `Run an action using ${catalogEntry.displayName}`
-        },
-        {
-          label: `Fetch Latest Data`,
-          prompt: `Check and summarize latest data from ${catalogEntry.displayName}`
-        },
+        ...actionQuickPrompts,
         {
           label: `Automate ${catalogEntry.displayName}`,
           prompt: `Create a 24/7 automation with ${catalogEntry.displayName}`

@@ -329,90 +329,48 @@ function buildZodObjectFromJsonSchema(
 interface CapabilitySynonymGroup {
   triggers: RegExp;
   searchLabel: string;
-  priorityKeys: string[];
   extraTerms: string[];
 }
 
 const CAPABILITY_SYNONYM_GROUPS: CapabilitySynonymGroup[] = [
   {
-    triggers:
-      /\b(payment|payments|gateway|checkout|upi|collect payment|razorpay|stripe|cashfree|paypal|paytm|phonepe|instamojo|mollie|lemon|square)\b/i,
+    triggers: /\b(payment|payments|gateway|checkout|upi|collect payment|invoice)\b/i,
     searchLabel: 'payment',
-    priorityKeys: [
-      'razorpay',
-      'cashfree-payments',
-      'stripe',
-      'mollie',
-      'lemon-squeezy',
-      'square',
-      'paypal',
-      'sardis'
-    ],
-    extraTerms: ['payment', 'payments', 'gateway', 'checkout', 'razorpay', 'stripe', 'cashfree']
+    extraTerms: ['payment', 'payments', 'gateway', 'checkout', 'billing', 'invoice']
   },
   {
-    triggers:
-      /\b(call|calls|calling|voice|phone|telephony|ivr|autocall|autocalls|vapi|bland|retell|famulor|kallabot|openmic|twilio|exotel|plivo|elevenlabs|aircall|krisp|telnyx)\b/i,
+    triggers: /\b(call|calls|calling|voice|phone|telephony|ivr|inbound call|outbound call)\b/i,
     searchLabel: 'calling',
-    priorityKeys: [
-      'autocalls',
-      'vapi',
-      'bland-ai',
-      'retell-ai',
-      'famulor',
-      'kallabot-ai',
-      'openmic-ai',
-      'twilio',
-      'telnyx',
-      'krisp-call',
-      'aircall',
-      'elevenlabs'
-    ],
-    extraTerms: ['call', 'calls', 'calling', 'voice', 'phone', 'telephony', 'ai calling']
+    extraTerms: ['call', 'calls', 'calling', 'voice', 'phone', 'telephony']
   },
   {
-    triggers:
-      /\b(email|emails|mail|smtp|newsletter|gmail|resend|sendgrid|mailgun|mailchimp|postmark|outlook)\b/i,
+    triggers: /\b(email|emails|mail|smtp|newsletter|inbox)\b/i,
     searchLabel: 'email',
-    priorityKeys: ['gmail', 'resend', 'sendgrid', 'mailgun', 'mailchimp', 'postmark', 'smtp'],
     extraTerms: ['email', 'mail', 'smtp', 'newsletter', 'inbox']
   },
   {
-    triggers:
-      /\b(crm|pipeline|deals|salesforce|hubspot|zoho|pipedrive|freshsales|lead management)\b/i,
+    triggers: /\b(crm|pipeline|deals|contacts|lead management)\b/i,
     searchLabel: 'crm',
-    priorityKeys: [
-      'hubspot',
-      'bigin-by-zoho',
-      'zoho-crm',
-      'pipedrive',
-      'salesforce',
-      'freshsales'
-    ],
     extraTerms: ['crm', 'pipeline', 'deals', 'contacts']
   },
   {
-    triggers: /\b(sheet|sheets|spreadsheet|excel|airtable|notion)\b/i,
+    triggers: /\b(sheet|sheets|spreadsheet|excel|database|table)\b/i,
     searchLabel: 'sheets',
-    priorityKeys: ['google_sheets', 'airtable', 'notion'],
-    extraTerms: ['sheet', 'sheets', 'spreadsheet', 'database']
+    extraTerms: ['sheet', 'sheets', 'spreadsheet', 'database', 'table']
   },
   {
-    triggers: /\b(calendar|booking|appointment|schedule|meeting|calendly)\b/i,
+    triggers: /\b(calendar|booking|appointment|schedule|meeting)\b/i,
     searchLabel: 'calendar',
-    priorityKeys: ['calendly', 'google_calendar', 'cal-com'],
     extraTerms: ['calendar', 'booking', 'appointment', 'scheduling']
   },
   {
-    triggers: /\b(ads|advertising|ad campaign|meta ads|google ads|facebook ads)\b/i,
+    triggers: /\b(ads|advertising|ad campaign|social campaign|paid ads)\b/i,
     searchLabel: 'ads',
-    priorityKeys: ['meta_ads', 'google_ads', 'facebook_leads', 'instagram_business'],
-    extraTerms: ['ads', 'advertising', 'campaign']
+    extraTerms: ['ads', 'advertising', 'campaign', 'marketing']
   },
   {
-    triggers: /\b(store|ecommerce|e-commerce|shopify|woocommerce|magento)\b/i,
+    triggers: /\b(store|ecommerce|e-commerce|shop|orders|catalog)\b/i,
     searchLabel: 'ecommerce',
-    priorityKeys: ['shopify', 'woocommerce', 'magento'],
     extraTerms: ['ecommerce', 'store', 'shop', 'orders']
   }
 ];
@@ -471,14 +429,6 @@ function findMatchingConnectableApps(
     .split(/[^a-z0-9]+/)
     .filter((t) => t.length >= 2 && !QUERY_STOP_WORDS.has(t));
 
-  const priorityIndex = new Map<string, number>();
-  if (capabilityGroup) {
-    capabilityGroup.priorityKeys.forEach((key, idx) => {
-      priorityIndex.set(key.toLowerCase(), idx);
-      priorityIndex.set(key.toLowerCase().replace(/-/g, '_'), idx);
-    });
-  }
-
   const scored: Array<{
     item: (typeof catalog)[number];
     score: number;
@@ -494,13 +444,12 @@ function findMatchingConnectableApps(
 
     let score = 0;
 
-    const pIdx = priorityIndex.get(keyLower) ?? priorityIndex.get(keyNorm);
-    if (pIdx !== undefined && capabilityGroup) {
-      score += 200 + (capabilityGroup.priorityKeys.length - pIdx) * 30;
+    if (item.isSuggested) {
+      score += Math.max(5, 30 - (item.suggestionRank ?? 10));
     }
 
     if (capabilityGroup && capabilityGroup.extraTerms.some((term) => hay.includes(term))) {
-      score += 25;
+      score += 35;
     }
 
     for (const token of tokens) {
@@ -860,7 +809,7 @@ function buildCoreTools(
     createTool({
       id: 'search_skills',
       description:
-        'Search the business & marketing Skills Hub for playbooks matching a topic (e.g. "meta ads", "ad creative", "whatsapp", "pricing", "marketing ideas").',
+        'Search the business & marketing Skills Hub for playbooks matching a topic (e.g. "paid-ads", "ad-creative", "pricing", "marketing ideas").',
       inputSchema: z.object({
         query: z.string().trim().min(2).max(120)
       }),
@@ -901,7 +850,7 @@ function buildCoreTools(
     createTool({
       id: 'read_skill_resource',
       description:
-        'OpenClaw Phase 3: Read a bundled reference document inside a skill (for example "paid-ads/references/meta-ads-indian-smb.md" or "paid-ads/references/audience-targeting.md") for exact step-by-step instructions and targeting templates.',
+        'OpenClaw Phase 3: Read a bundled reference document inside a loaded skill (paths listed in load_skill().resources) for exact step-by-step instructions and templates.',
       inputSchema: z.object({
         skillKey: z.string().trim().min(2).max(80),
         resourcePath: z.string().trim().min(2).max(200)
@@ -976,14 +925,14 @@ function buildCoreTools(
     createTool({
       id: 'discover_app_integration',
       description:
-        'Find and return connectable app integrations for either a specific appKey (e.g. meta_ads, whatsapp, razorpay) OR a capability/category searchQuery (e.g. "payment gateway", "ai calling agent", "email", "crm") showing multiple matching filtered options in Chat.',
+        'Find and return connectable app integrations for either a specific appKey OR a capability/category searchQuery (e.g. "payment gateway", "ai calling agent", "email", "crm") showing multiple matching filtered options in Chat.',
       inputSchema: z.object({
         appKey: z
           .string()
           .trim()
           .optional()
           .describe(
-            'Specific app key when user named an app (e.g. meta_ads, whatsapp, razorpay, autocalls)'
+            'Specific app key or display name when the user named a concrete app'
           ),
         searchQuery: z
           .string()
@@ -998,23 +947,16 @@ function buildCoreTools(
         const rawKeyInput = String(input['appKey'] ?? '').trim();
         const rawSearchInput = String(input['searchQuery'] ?? '').trim();
         const rawKey = rawKeyInput.toLowerCase().replace(/[\s-]+/g, '_');
-        const normalizedKey =
-          rawKey === 'meta' || rawKey === 'facebook_ads'
-            ? 'meta_ads'
-            : rawKey === 'instagram'
-              ? 'instagram_business'
-              : rawKey === 'sheets'
-                ? 'google_sheets'
-                : rawKey === 'drive'
-                  ? 'google_drive'
-                  : rawKey === 'telegram'
-                    ? 'telegram_bot'
-                    : rawKey;
 
-        const exactEntry = normalizedKey
-          ? catalogByKey.get(normalizedKey) ??
-          catalogByKey.get(rawKey.replace(/_/g, '-')) ??
-          catalog.find((c) => c.displayName.toLowerCase() === rawKeyInput.toLowerCase())
+        const exactEntry = rawKey
+          ? catalogByKey.get(rawKey) ??
+            catalogByKey.get(rawKey.replace(/_/g, '-')) ??
+            catalog.find((c) => c.displayName.toLowerCase() === rawKeyInput.toLowerCase()) ??
+            catalog.find(
+              (c) =>
+                c.appKey.toLowerCase().replace(/[-_]+/g, ' ').includes(rawKeyInput.toLowerCase()) &&
+                rawKeyInput.length >= 4
+            )
           : undefined;
 
         const userMsgLower = userMessage.toLowerCase();
@@ -1122,7 +1064,7 @@ function buildCoreTools(
     createTool({
       id: 'search_apps',
       description:
-        'Search all 777+ compiled integrations by keyword, category, or connection status (e.g. "google sheets", "gmail", "whatsapp", "shopify", "zoho", "razorpay", "schedule", "meta ads").',
+        'Search all 777+ compiled integrations by keyword, category, or connection status (e.g. "spreadsheet", "email", "crm", "ecommerce", "payments", "ads", "schedule").',
       inputSchema: z.object({
         query: z.string().trim().max(120).optional(),
         category: z.string().trim().max(60).optional(),
@@ -1611,20 +1553,14 @@ export class AgentOrchestrator {
       .split(/[^a-z0-9]+/)
       .filter((w) => w.length >= 3);
     const msgCapability = detectCapabilityGroup(message);
-    const capabilityKeySet = new Set(
-      (msgCapability?.priorityKeys ?? []).map((k) => k.toLowerCase().replace(/-/g, '_'))
-    );
+    const capabilityTerms = msgCapability?.extraTerms ?? [];
     const relevantCatalog = catalog
       .filter((c) => {
-        if (
-          c.connected ||
-          Boolean(getEnginePiece(c.appKey)) ||
-          capabilityKeySet.has(c.appKey.toLowerCase().replace(/-/g, '_'))
-        ) {
+        if (c.connected || Boolean(getEnginePiece(c.appKey))) {
           return true;
         }
         const hay = `${c.appKey} ${c.displayName} ${c.description}`.toLowerCase();
-        return msgWords.some((w) => hay.includes(w));
+        return msgWords.some((w) => hay.includes(w)) || capabilityTerms.some((t) => hay.includes(t));
       })
       .slice(0, 35);
 
@@ -1681,7 +1617,7 @@ export class AgentOrchestrator {
       '',
       'UNIVERSAL OPENCLAW / CLAUDE CODE EXECUTION RULES (777+ APPS, 14,402 ACTIONS, 1,662 TRIGGERS, 822 SKILLS, MCP):',
       '- You ARE a 100% autonomous action-executing operator with ZERO hardcoded app workflows.',
-      '- SKILL PLAYBOOKS FIRST: For Marketing, Ads, Creative, Social Content, Copywriting, Pricing, Outreach, or Growth queries, call `load_skill` (and `read_skill_resource` for relevant docs like `paid-ads/references/meta-ads-indian-smb.md`) BEFORE asking questions or acting.',
+      '- SKILL PLAYBOOKS FIRST: For Marketing, Ads, Creative, Social Content, Copywriting, Pricing, Outreach, or Growth queries, call `load_skill` (and `read_skill_resource` for relevant bundled docs) BEFORE asking questions or acting.',
       '- UNIVERSAL 777+ APP SCHEMA DISCOVERY: Never guess app keys, action keys, or input fields. Always discover apps via `search_apps`, inspect exact schemas (`actions`, `triggers`, `props`, `required`) via `get_app_actions(appKey)`, and resolve live dynamic dropdowns via `resolve_action_options` when an app has `DROPDOWN` inputs (like spreadsheet IDs, Slack channels, pages, labels).',
       '- INTEGRATIONS CHECK: If the required external app is NOT CONNECTED, call `discover_app_integration` FIRST (pass `searchQuery` when multiple providers exist like "payment gateway" or "calling agent", or exact `appKey`).',
       '- DYNAMIC QUESTION FORMS (`ask_user_questions`): Collect ONLY missing required inputs (never re-ask details already given in context or chat history) using appropriate field types (`choice`, `multi_choice`, `date`, `media` [image/video/file -> returns fileId + url], `number`, `text`). For multi-stage playbooks (like Campaign + Audience -> Media + CTA + Schedule), continue smoothly when `[Submitted Answers · ...]` arrives.',
