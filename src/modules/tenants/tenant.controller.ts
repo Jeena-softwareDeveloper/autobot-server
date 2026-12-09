@@ -2,6 +2,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import { transcribeAudio } from '../../integrations/speechClient.js';
 import { sendSuccess } from '../../utils/apiResponse.js';
 import { AppError } from '../../utils/appError.js';
+import { tenantFilesService } from '../engine/tenantFiles.service.js';
 import { metaAdsService } from './metaAds.service.js';
 import { oauthService } from './oauth.service.js';
 import { tenantService } from './tenant.service.js';
@@ -266,6 +267,50 @@ export class TenantController {
       input: body
     });
     return sendSuccess(reply, result, 200);
+  }
+
+  async uploadTenantFile(
+    request: FastifyRequest,
+    reply: FastifyReply
+  ): Promise<FastifyReply> {
+    const tenantId = request.tenant?.tenantId;
+    if (!tenantId) {
+      throw AppError.forbidden('Tenant context required', 'TENANT_CONTEXT_REQUIRED');
+    }
+    if (!request.isMultipart()) {
+      throw AppError.badRequest('Multipart file upload is required', 'MULTIPART_REQUIRED');
+    }
+    const filePart = await request.file();
+    if (!filePart) {
+      throw AppError.badRequest('File part is required', 'MISSING_FILE');
+    }
+    const buffer = await filePart.toBuffer();
+    const result = await tenantFilesService.saveUploadedFile(tenantId, {
+      buffer,
+      filename: filePart.filename,
+      mimeType: filePart.mimetype
+    });
+    return sendSuccess(reply, result, 201);
+  }
+
+  async serveTenantFile(
+    request: FastifyRequest,
+    reply: FastifyReply
+  ): Promise<FastifyReply> {
+    const params = request.params as { fileId?: string };
+    const query = request.query as { exp?: string; sig?: string };
+    const fileId = params.fileId ?? '';
+    if (!tenantFilesService.verifySignedFileAccess(fileId, query.exp, query.sig)) {
+      throw AppError.forbidden('Invalid or expired file link', 'INVALID_FILE_SIGNATURE');
+    }
+    const found = tenantFilesService.readUploadedFile(fileId);
+    if (!found) {
+      throw AppError.notFound('Uploaded file not found or expired', 'FILE_NOT_FOUND');
+    }
+    return reply
+      .header('Content-Type', found.manifest.mimeType)
+      .header('Content-Disposition', `inline; filename="${found.manifest.fileName}"`)
+      .send(found.buffer);
   }
 
   async createMetaAdCampaign(

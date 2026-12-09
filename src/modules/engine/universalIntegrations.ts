@@ -23,6 +23,7 @@ import {
   loadCompiledCatalogIndex,
   loadCompiledPieceModule,
   mapActivepiecesCategory,
+  resolveCompiledPropOptions,
   type CompiledCatalogPiece
 } from './compiledPieceLoader.js';
 import {
@@ -177,13 +178,14 @@ function resolveEnvPlatformFallback(appKey: string): {
   clientId: string | null;
   clientSecret: string | null;
 } {
-  if (META_FAMILY_KEYS.has(appKey)) {
+  const canonical = appKey.trim().toLowerCase().replace(/-/g, '_');
+  if (META_FAMILY_KEYS.has(canonical)) {
     return {
       clientId: env.META_APP_ID ?? null,
       clientSecret: env.META_APP_SECRET ?? null
     };
   }
-  if (GOOGLE_FAMILY_KEYS.has(appKey)) {
+  if (GOOGLE_FAMILY_KEYS.has(canonical)) {
     const firstGoogleClientId = env.GOOGLE_CLIENT_ID?.split(',')[0]?.trim() || null;
     return {
       clientId: env.GOOGLE_OAUTH_CLIENT_ID ?? firstGoogleClientId,
@@ -191,6 +193,72 @@ function resolveEnvPlatformFallback(appKey: string): {
     };
   }
   return { clientId: null, clientSecret: null };
+}
+
+async function resolveCompiledOAuthAccountInfo(
+  appKey: string,
+  accessToken: string,
+  fallbackDisplayName: string
+): Promise<{
+  externalAccountId: string;
+  accountLabel: string;
+  metadata?: Record<string, unknown>;
+}> {
+  const canonical = appKey.trim().toLowerCase().replace(/-/g, '_');
+  try {
+    if (GOOGLE_FAMILY_KEYS.has(canonical)) {
+      const res = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+        headers: { Authorization: `Bearer ${accessToken}` },
+        signal: AbortSignal.timeout(8000)
+      });
+      if (res.ok) {
+        const info = (await res.json()) as { sub?: string; email?: string; name?: string };
+        return {
+          externalAccountId: info.sub ?? info.email ?? appKey,
+          accountLabel: info.email ?? info.name ?? fallbackDisplayName
+        };
+      }
+    } else if (META_FAMILY_KEYS.has(canonical)) {
+      const res = await fetch(
+        `https://graph.facebook.com/v21.0/me?fields=id,name&access_token=${encodeURIComponent(accessToken)}`,
+        { signal: AbortSignal.timeout(8000) }
+      );
+      if (res.ok) {
+        const me = (await res.json()) as { id?: string; name?: string };
+        return {
+          externalAccountId: me.id ?? appKey,
+          accountLabel: me.name ?? fallbackDisplayName
+        };
+      }
+    } else if (canonical === 'hubspot') {
+      const res = await fetch(
+        `https://api.hubapi.com/oauth/v1/access-tokens/${encodeURIComponent(accessToken)}`,
+        { signal: AbortSignal.timeout(8000) }
+      );
+      if (res.ok) {
+        const data = (await res.json()) as { hub_id?: number; hub_domain?: string; user?: string };
+        return {
+          externalAccountId: String(data.hub_id ?? 'hubspot'),
+          accountLabel: data.hub_domain ?? data.user ?? fallbackDisplayName
+        };
+      }
+    } else if (canonical === 'slack') {
+      const res = await fetch('https://slack.com/api/auth.test', {
+        headers: { Authorization: `Bearer ${accessToken}` },
+        signal: AbortSignal.timeout(8000)
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { team_id?: string; team?: string; user?: string };
+        return {
+          externalAccountId: data.team_id ?? 'slack_team',
+          accountLabel: data.team ?? data.user ?? fallbackDisplayName
+        };
+      }
+    }
+  } catch {
+    // Fallback cleanly to piece display name
+  }
+  return { externalAccountId: appKey, accountLabel: fallbackDisplayName };
 }
 
 export type ResolvedCatalogPiece =
@@ -238,7 +306,11 @@ function normalizeUnifiedPieceMetadata(entry: ResolvedCatalogPiece) {
     authUrl: m.auth.authUrl ?? null,
     tokenUrl: m.auth.tokenUrl ?? null,
     scopes: m.auth.scopes ?? [],
-    extraAuthParams: m.auth.extraAuthParams,
+    extraAuthParams:
+      m.auth.extraAuthParams ??
+      (m.auth.authUrl?.includes('accounts.google.com')
+        ? { access_type: 'offline', prompt: 'consent' }
+        : undefined),
     credentialFields: m.auth.credentialFields ?? [],
     actions: m.actions.map((a) => ({
       key: a.key,
@@ -298,8 +370,16 @@ export class UniversalIntegrationsService {
     configJson: Record<string, unknown>;
   }> {
     await ensureEngineTablesOnce();
-    const row = await prisma.integrationProvider.findUnique({
-      where: { appKey }
+    const keyCandidates = Array.from(
+      new Set([
+        appKey,
+        appKey.toLowerCase(),
+        appKey.toLowerCase().replace(/-/g, '_'),
+        appKey.toLowerCase().replace(/_/g, '-')
+      ])
+    );
+    const row = await prisma.integrationProvider.findFirst({
+      where: { appKey: { in: keyCandidates } }
     });
 
     const fallback = resolveEnvPlatformFallback(appKey);
@@ -696,12 +776,26 @@ export class UniversalIntegrationsService {
       suggestedRankMap.set(k.replace(/-/g, '_'), idx);
     });
 
-    const providerMap = new Map(providers.map((p) => [p.appKey, p]));
-    const tenantMap = new Map(tenantRows.map((t) => [t.appKey, t]));
+    const providerMap = new Map<string, (typeof providers)[number]>();
+    for (const p of providers) {
+      providerMap.set(p.appKey, p);
+      providerMap.set(p.appKey.toLowerCase(), p);
+      providerMap.set(p.appKey.toLowerCase().replace(/-/g, '_'), p);
+    }
+    const tenantMap = new Map<string, (typeof tenantRows)[number]>();
+    for (const t of tenantRows) {
+      tenantMap.set(t.appKey, t);
+      tenantMap.set(t.appKey.toLowerCase(), t);
+      tenantMap.set(t.appKey.toLowerCase().replace(/-/g, '_'), t);
+    }
 
     return this.getAllMergedPieces().map((resolved) => {
       const piece = normalizeUnifiedPieceMetadata(resolved);
-      const providerCfg = providerMap.get(piece.appKey);
+      const canonical = piece.appKey.toLowerCase().replace(/-/g, '_');
+      const providerCfg =
+        providerMap.get(piece.appKey) ??
+        providerMap.get(piece.appKey.toLowerCase()) ??
+        providerMap.get(canonical);
       const fallback = resolveEnvPlatformFallback(piece.appKey);
       const hasPlatformCredentials =
         piece.authType !== 'OAUTH2' ||
@@ -710,7 +804,10 @@ export class UniversalIntegrationsService {
             (providerCfg?.clientSecretEncrypted || fallback.clientSecret)
         );
 
-      const vaultRow = tenantMap.get(piece.appKey);
+      const vaultRow =
+        tenantMap.get(piece.appKey) ??
+        tenantMap.get(piece.appKey.toLowerCase()) ??
+        tenantMap.get(canonical);
       const connected = vaultRow?.status === OAuthStatus.CONNECTED;
       const vaultMeta =
         vaultRow?.metadataJson &&
@@ -982,7 +1079,7 @@ export class UniversalIntegrationsService {
         throw new Error('Provider response missing access_token');
       }
 
-      if (META_FAMILY_KEYS.has(piece.appKey)) {
+      if (META_FAMILY_KEYS.has(piece.appKey.toLowerCase().replace(/-/g, '_'))) {
         const longLivedParams = new URLSearchParams({
           grant_type: 'fb_exchange_token',
           client_id: platform.clientId,
@@ -1008,7 +1105,7 @@ export class UniversalIntegrationsService {
       const accountInfo =
         resolved.kind === 'curated' && resolved.piece.resolveAccountInfo
           ? await resolved.piece.resolveAccountInfo(accessToken)
-          : { externalAccountId: piece.appKey, accountLabel: piece.displayName };
+          : await resolveCompiledOAuthAccountInfo(piece.appKey, accessToken, piece.displayName);
 
       const expiresAt =
         typeof expiresIn === 'number' ? new Date(Date.now() + expiresIn * 1000) : null;
@@ -1452,23 +1549,30 @@ export class UniversalIntegrationsService {
     }
     const piece = normalizeUnifiedPieceMetadata(resolved);
 
-    let row = await prisma.tenantIntegration.findUnique({
+    const appKeyCandidates = Array.from(
+      new Set([
+        piece.appKey,
+        piece.appKey.toLowerCase(),
+        piece.appKey.toLowerCase().replace(/-/g, '_'),
+        piece.appKey.toLowerCase().replace(/_/g, '-')
+      ])
+    );
+
+    let row = await prisma.tenantIntegration.findFirst({
       where: {
-        tenantId_appKey: {
-          tenantId,
-          appKey: piece.appKey
-        }
+        tenantId,
+        appKey: { in: appKeyCandidates },
+        status: OAuthStatus.CONNECTED
       }
     });
 
-    if (!row || row.status !== OAuthStatus.CONNECTED) {
+    if (!row) {
       await this.syncLegacyOAuthVault(tenantId);
-      row = await prisma.tenantIntegration.findUnique({
+      row = await prisma.tenantIntegration.findFirst({
         where: {
-          tenantId_appKey: {
-            tenantId,
-            appKey: piece.appKey
-          }
+          tenantId,
+          appKey: { in: appKeyCandidates },
+          status: OAuthStatus.CONNECTED
         }
       });
     }
@@ -1553,6 +1657,30 @@ export class UniversalIntegrationsService {
     return null;
   }
 
+  async resolvePropOptions(
+    tenantId: string,
+    appKey: string,
+    actionOrTriggerKey: string,
+    propKey: string,
+    currentInputs?: Record<string, unknown>
+  ): Promise<{
+    disabled?: boolean;
+    placeholder?: string;
+    options: Array<{ label: string; value: unknown }>;
+  }> {
+    const resolved = this.resolvePiece(appKey);
+    const targetAppKey = resolved?.appKey ?? appKey;
+    const credentials = await this.getValidCredentials(tenantId, targetAppKey);
+    return resolveCompiledPropOptions({
+      appKey: targetAppKey,
+      actionOrTriggerKey,
+      propKey,
+      credentials,
+      propsValue: currentInputs,
+      tenantId
+    });
+  }
+
   async executeAction(
     tenantId: string,
     appKey: string,
@@ -1564,6 +1692,33 @@ export class UniversalIntegrationsService {
       throw AppError.notFound(`Unknown integration: ${appKey}`, 'UNKNOWN_INTEGRATION');
     }
 
+    // Compiled-first across all 777 upstream Activepieces apps so every action works dynamically.
+    const compiled = loadCompiledPieceModule(resolved.appKey);
+    const compiledAction = compiled?.piece.getAction(actionKey);
+    if (compiled && compiledAction) {
+      const credentials = await this.getValidCredentials(tenantId, resolved.appKey);
+      if (compiledAction.requireAuth && !credentials) {
+        throw AppError.badRequest(
+          `${compiled.meta.displayName} is not connected for this workspace`,
+          'INTEGRATION_NOT_CONNECTED'
+        );
+      }
+
+      const { context } = buildCompiledPieceContext({
+        meta: compiled.meta,
+        credentials,
+        propsValue: input,
+        tenantId,
+        actionOrTriggerKey: actionKey
+      });
+      const rawOutput = await compiledAction.run(context);
+      if (rawOutput && typeof rawOutput === 'object' && !Array.isArray(rawOutput)) {
+        return rawOutput as Record<string, unknown>;
+      }
+      return { result: rawOutput ?? null };
+    }
+
+    // Fallback to adapter pieces (e.g. meta_ads custom Marketing API adapter)
     if (resolved.kind === 'curated') {
       const piece = resolved.piece;
       const action = piece.actions.find((item) => item.key === actionKey);
@@ -1580,30 +1735,7 @@ export class UniversalIntegrationsService {
       }
     }
 
-    const compiled = loadCompiledPieceModule(resolved.appKey);
-    const compiledAction = compiled?.piece.getAction(actionKey);
-    if (!compiled || !compiledAction) {
-      throw AppError.notFound(`Unknown action ${actionKey} on ${appKey}`, 'UNKNOWN_ACTION');
-    }
-
-    const credentials = await this.getValidCredentials(tenantId, resolved.appKey);
-    if (compiledAction.requireAuth && !credentials) {
-      throw AppError.badRequest(
-        `${compiled.meta.displayName} is not connected for this workspace`,
-        'INTEGRATION_NOT_CONNECTED'
-      );
-    }
-
-    const { context } = buildCompiledPieceContext({
-      meta: compiled.meta,
-      credentials,
-      propsValue: input
-    });
-    const rawOutput = await compiledAction.run(context);
-    if (rawOutput && typeof rawOutput === 'object' && !Array.isArray(rawOutput)) {
-      return rawOutput as Record<string, unknown>;
-    }
-    return { result: rawOutput ?? null };
+    throw AppError.notFound(`Unknown action ${actionKey} on ${appKey}`, 'UNKNOWN_ACTION');
   }
 }
 

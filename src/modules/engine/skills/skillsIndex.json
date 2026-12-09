@@ -1,37 +1,9 @@
 {
-  "generatedAt": "2026-12-07T20:05:03.040Z",
-  "totalSkills": 822,
+  "generatedAt": "2026-12-09T06:28:16.608Z",
+  "totalSkills": 815,
   "hubSkillsImported": 814,
   "totalResourceFiles": 3113,
   "skills": [
-    {
-      "id": "ad-creative",
-      "slug": "ad-creative",
-      "name": "ad-creative",
-      "category": "indian-smb-core",
-      "description": "When the user wants to generate, iterate, or scale ad creative — headlines, descriptions, primary text, or full ad variations — for any paid advertising platform. Also use when the user mentions 'ad copy variations,' 'ad creative,' 'generate headlines,' 'RSA headlines,' 'bulk ad copy,' 'ad iterations,' 'creative testing,' or 'ad performance optimization.' This skill covers generating ad creative at scale, iterating based on performance data, and enforcing platform character limits. For campaign strategy and targeting, see paid-ads. For landing page copy, see copywriting.",
-      "tags": [
-        "ad-creative",
-        "ad",
-        "creative"
-      ],
-      "skillFile": "ad-creative.md",
-      "resources": []
-    },
-    {
-      "id": "automate-whatsapp",
-      "slug": "automate-whatsapp",
-      "name": "automate-whatsapp",
-      "category": "indian-smb-core",
-      "description": "Build WhatsApp automations with Kapso workflows: configure WhatsApp triggers, edit workflow graphs, manage executions, deploy functions, and use databases/integrations for state. Use when automating WhatsApp conversations and event handling.",
-      "tags": [
-        "automate-whatsapp",
-        "automate",
-        "whatsapp"
-      ],
-      "skillFile": "automate-whatsapp.md",
-      "resources": []
-    },
     {
       "id": "local-retail-growth",
       "slug": "local-retail-growth",
@@ -45,76 +17,6 @@
         "growth"
       ],
       "skillFile": "local-retail-growth.md",
-      "resources": []
-    },
-    {
-      "id": "marketing-ideas",
-      "slug": "marketing-ideas",
-      "name": "marketing-ideas",
-      "category": "indian-smb-core",
-      "description": "When the user needs marketing ideas, inspiration, or strategies for their SaaS or software product. Also use when the user asks for 'marketing ideas,' 'growth ideas,' 'how to market,' 'marketing strategies,' 'marketing tactics,' 'ways to promote,' or 'ideas to grow.' This skill provides 139 proven marketing approaches organized by category.",
-      "tags": [
-        "marketing-ideas",
-        "marketing",
-        "ideas"
-      ],
-      "skillFile": "marketing-ideas.md",
-      "resources": []
-    },
-    {
-      "id": "paid-ads",
-      "slug": "paid-ads",
-      "name": "paid-ads",
-      "category": "indian-smb-core",
-      "description": "When the user wants help with paid advertising campaigns on Google Ads, Meta (Facebook/Instagram), LinkedIn, Twitter/X, or other ad platforms. Also use when the user mentions 'PPC,' 'paid media,' 'ROAS,' 'CPA,' 'ad campaign,' 'retargeting,' or 'audience targeting.' This skill covers campaign strategy, audience targeting, and optimization. For bulk ad creative generation and iteration, see ad-creative.",
-      "tags": [
-        "paid-ads",
-        "paid",
-        "ads"
-      ],
-      "skillFile": "paid-ads.md",
-      "resources": []
-    },
-    {
-      "id": "pricing-strategy",
-      "slug": "pricing-strategy",
-      "name": "pricing-strategy",
-      "category": "indian-smb-core",
-      "description": "When the user wants help with pricing decisions, packaging, or monetization strategy. Also use when the user mentions 'pricing,' 'pricing tiers,' 'freemium,' 'free trial,' 'packaging,' 'price increase,' 'value metric,' 'Van Westendorp,' 'willingness to pay,' or 'monetization.' This skill covers pricing research, tier structure, and packaging strategy.",
-      "tags": [
-        "pricing-strategy",
-        "pricing",
-        "strategy"
-      ],
-      "skillFile": "pricing-strategy.md",
-      "resources": []
-    },
-    {
-      "id": "sales-automator",
-      "slug": "sales-automator",
-      "name": "sales-automator",
-      "category": "indian-smb-core",
-      "description": "Draft cold emails, follow-ups, and proposal templates. Creates",
-      "tags": [
-        "sales-automator",
-        "sales",
-        "automator"
-      ],
-      "skillFile": "sales-automator.md",
-      "resources": []
-    },
-    {
-      "id": "social-content",
-      "slug": "social-content",
-      "name": "social-content",
-      "category": "indian-smb-core",
-      "description": "When the user wants help creating, scheduling, or optimizing social media content for LinkedIn, Twitter/X, Instagram, TikTok, Facebook, or other platforms. Also use when the user mentions 'LinkedIn post,' 'Twitter thread,' 'social media,' 'content calendar,' 'social scheduling,' 'engagement,' or 'viral content.' This skill covers content creation, repurposing, and platform-specific strategies.",
-      "tags": [
-        "social-content",
-        "social",
-        "content"
-      ],
-      "skillFile": "social-content.md",
       "resources": []
     },
     {
@@ -15029,6 +14931,7 @@
       "resources": [
         "paid-ads/references/ad-copy-templates.md",
         "paid-ads/references/audience-targeting.md",
+        "paid-ads/references/meta-ads-indian-smb.md",
         "paid-ads/references/platform-setup-checklists.md"
       ]
     },

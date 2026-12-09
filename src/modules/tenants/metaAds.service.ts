@@ -4,6 +4,7 @@ import { prisma } from '../../config/prisma.js';
 import { parseMetaErrorMessage } from '../../integrations/metaError.js';
 import { askDeepSeekJson } from '../../lib/deepseek.js';
 import { AppError } from '../../utils/appError.js';
+import { tenantFilesService } from '../engine/tenantFiles.service.js';
 import { universalIntegrations } from '../engine/universalIntegrations.js';
 
 const META_GRAPH_VERSION = 'v21.0';
@@ -14,12 +15,32 @@ export type MetaAdObjective =
   | 'OUTCOME_LEADS'
   | 'OUTCOME_AWARENESS';
 
+export type MetaCallToActionType =
+  | 'CALL_NOW'
+  | 'WHATSAPP_MESSAGE'
+  | 'LEARN_MORE'
+  | 'SIGN_UP';
+
+export type MetaAdMediaType = 'NONE' | 'IMAGE' | 'VIDEO';
+export type MetaAdGender = 'ALL' | 'MALE' | 'FEMALE';
+
 export interface CreateMetaAdInput {
   campaignName?: string;
   objective?: MetaAdObjective;
   dailyBudgetInr?: number;
   city?: string;
   targetAudience?: string;
+  audienceSegments?: string[];
+  ageMin?: number;
+  ageMax?: number;
+  gender?: MetaAdGender;
+  callToActionType?: MetaCallToActionType;
+  ctaPhoneNumber?: string;
+  startDate?: string;
+  endDate?: string;
+  mediaType?: MetaAdMediaType;
+  mediaAssetId?: string;
+  mediaUrl?: string;
   headline?: string;
   primaryText?: string;
   destinationUrl?: string;
@@ -32,6 +53,16 @@ export interface MetaAdDraftDetails {
   dailyBudgetInr: number;
   city: string;
   targetAudience: string;
+  audienceSegments: string[];
+  ageMin: number;
+  ageMax: number;
+  gender: MetaAdGender;
+  callToActionType: MetaCallToActionType;
+  ctaPhoneNumber: string | null;
+  startDate: string;
+  endDate: string | null;
+  mediaType: MetaAdMediaType;
+  mediaLabel: string | null;
   headline: string;
   primaryText: string;
   destinationUrl: string;
@@ -74,6 +105,95 @@ interface MetaAdAccountNode {
   name?: string;
   account_status?: number;
   currency?: string;
+}
+
+function normalizePhoneForDial(raw?: string | null): string | null {
+  if (!raw) {
+    return null;
+  }
+  const digits = raw.replace(/\D/g, '');
+  if (digits.length < 10) {
+    return null;
+  }
+  const normalized = digits.startsWith('91') && digits.length === 12 ? digits : `91${digits.slice(-10)}`;
+  return `+${normalized}`;
+}
+
+function normalizeStartDateIso(raw?: string): { display: string; metaStartTime?: string } {
+  const val = (raw ?? '').trim();
+  const now = new Date();
+  const lower = val.toLowerCase();
+
+  if (!val || lower === 'today' || lower === 'now' || lower === 'immediately') {
+    const startSoon = new Date(now.getTime() + 5 * 60 * 1000);
+    return {
+      display: 'Today (Immediate)',
+      metaStartTime: startSoon.toISOString()
+    };
+  }
+
+  if (lower === 'tomorrow') {
+    const tmr = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+    tmr.setHours(9, 0, 0, 0);
+    return {
+      display: tmr.toISOString().slice(0, 10),
+      metaStartTime: tmr.toISOString()
+    };
+  }
+
+  const plusDaysMatch = /\+\s*(\d+)\s*d/i.exec(lower);
+  if (plusDaysMatch?.[1]) {
+    const days = Math.max(1, Math.min(60, Number(plusDaysMatch[1])));
+    const future = new Date(now.getTime() + days * 24 * 60 * 60 * 1000);
+    future.setHours(9, 0, 0, 0);
+    return {
+      display: future.toISOString().slice(0, 10),
+      metaStartTime: future.toISOString()
+    };
+  }
+
+  const parsed = new Date(val);
+  if (!Number.isNaN(parsed.getTime())) {
+    const safeStart = parsed.getTime() < now.getTime() ? new Date(now.getTime() + 5 * 60 * 1000) : parsed;
+    return {
+      display: val.slice(0, 10),
+      metaStartTime: safeStart.toISOString()
+    };
+  }
+
+  return { display: 'Today (Immediate)' };
+}
+
+function normalizeEndDateIso(
+  rawEnd?: string,
+  metaStartTime?: string
+): { display: string | null; metaEndTime?: string } {
+  const val = (rawEnd ?? '').trim();
+  const lower = val.toLowerCase();
+  if (!val || lower === 'ongoing' || lower === 'continuous' || lower === 'none') {
+    return { display: null };
+  }
+
+  const baseMs = metaStartTime ? new Date(metaStartTime).getTime() : Date.now();
+  const daysMatch = /(\d+)\s*day/i.exec(lower);
+  if (daysMatch?.[1]) {
+    const days = Math.max(1, Math.min(180, Number(daysMatch[1])));
+    const endDt = new Date(baseMs + days * 24 * 60 * 60 * 1000);
+    return {
+      display: `${days} days (${endDt.toISOString().slice(0, 10)})`,
+      metaEndTime: endDt.toISOString()
+    };
+  }
+
+  const parsed = new Date(val);
+  if (!Number.isNaN(parsed.getTime()) && parsed.getTime() > baseMs) {
+    return {
+      display: val.slice(0, 10),
+      metaEndTime: parsed.toISOString()
+    };
+  }
+
+  return { display: val };
 }
 
 async function resolveGeoTargeting(
@@ -124,7 +244,7 @@ async function resolveGeoTargeting(
 }
 
 async function postMetaForm<T>(
-  path: string,
+  pathUrl: string,
   fields: Record<string, string>,
   accessToken: string
 ): Promise<{ ok: true; data: T } | { ok: false; status: number; message: string; rawBody: string }> {
@@ -134,7 +254,7 @@ async function postMetaForm<T>(
   });
 
   const res = await fetch(
-    `https://graph.facebook.com/${META_GRAPH_VERSION}${path}`,
+    `https://graph.facebook.com/${META_GRAPH_VERSION}${pathUrl}`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -166,6 +286,76 @@ async function postMetaForm<T>(
 }
 
 export class MetaAdsService {
+  private readUploadedMedia(
+    tenantId: string,
+    rawFileRef?: string
+  ) {
+    if (!rawFileRef) {
+      return null;
+    }
+    const fileId = tenantFilesService.extractFileIdFromValue(rawFileRef) ?? rawFileRef;
+    return tenantFilesService.readUploadedFile(fileId, tenantId);
+  }
+
+  private async uploadStagedMediaToMeta(params: {
+    tenantId: string;
+    adAccountId: string;
+    accessToken: string;
+    mediaAssetId: string;
+    title: string;
+  }): Promise<{ imageHash?: string; videoId?: string; note?: string }> {
+    const staged = this.readUploadedMedia(params.tenantId, params.mediaAssetId);
+    if (!staged) {
+      return {};
+    }
+
+    const { manifest, buffer } = staged;
+    const form = new FormData();
+    form.append('access_token', params.accessToken);
+    const blob = new Blob([new Uint8Array(buffer)], { type: manifest.mimeType });
+
+    try {
+      if (manifest.mediaType === 'IMAGE') {
+        form.append('filename', blob, manifest.fileName);
+        const res = await fetch(
+          `https://graph.facebook.com/${META_GRAPH_VERSION}/${encodeURIComponent(params.adAccountId)}/adimages`,
+          { method: 'POST', body: form, signal: AbortSignal.timeout(30000) }
+        );
+        const raw = await res.text().catch(() => '');
+        if (!res.ok) {
+          return {
+            note: `Image upload skipped (${parseMetaErrorMessage(raw) ?? `HTTP ${res.status}`}).`
+          };
+        }
+        const json = JSON.parse(raw) as {
+          images?: Record<string, { hash?: string }>;
+        };
+        const firstHash = json.images ? Object.values(json.images)[0]?.hash : undefined;
+        return firstHash ? { imageHash: firstHash } : {};
+      }
+
+      form.append('source', blob, manifest.fileName);
+      form.append('title', params.title.slice(0, 120));
+      const res = await fetch(
+        `https://graph.facebook.com/${META_GRAPH_VERSION}/${encodeURIComponent(params.adAccountId)}/advideos`,
+        { method: 'POST', body: form, signal: AbortSignal.timeout(60000) }
+      );
+      const raw = await res.text().catch(() => '');
+      if (!res.ok) {
+        return {
+          note: `Video upload skipped (${parseMetaErrorMessage(raw) ?? `HTTP ${res.status}`}).`
+        };
+      }
+      const json = JSON.parse(raw) as { id?: string };
+      return json.id ? { videoId: json.id } : {};
+    } catch (err) {
+      logger.warn({ err, mediaAssetId: params.mediaAssetId }, 'Meta media upload failed');
+      return {
+        note: 'Media saved locally; Meta asset upload timed out and can be attached in Ads Manager.'
+      };
+    }
+  }
+
   private async generateDraftCopy(
     tenantId: string,
     input: CreateMetaAdInput
@@ -195,15 +385,59 @@ export class MetaAdsService {
     const dailyBudgetInr = Math.max(100, Math.round(input.dailyBudgetInr ?? 500));
     const objective: MetaAdObjective = input.objective ?? 'OUTCOME_TRAFFIC';
 
-    const digitsPhone = (waDisplayPhone || tenant?.businessPhone || '').replace(
-      /\D/g,
-      ''
-    );
+    const audienceSegments = Array.isArray(input.audienceSegments)
+      ? input.audienceSegments.map((s) => s.trim()).filter(Boolean)
+      : [];
+    const ageMin = Math.max(18, Math.min(64, Math.round(input.ageMin ?? 21)));
+    const ageMax = Math.max(ageMin, Math.min(65, Math.round(input.ageMax ?? 55)));
+    const gender: MetaAdGender = input.gender ?? 'ALL';
+
+    const callToActionType: MetaCallToActionType =
+      input.callToActionType ??
+      (objective === 'OUTCOME_ENGAGEMENT' ? 'WHATSAPP_MESSAGE' : 'LEARN_MORE');
+
+    const ctaPhoneNumber =
+      normalizePhoneForDial(input.ctaPhoneNumber) ||
+      normalizePhoneForDial(waDisplayPhone) ||
+      normalizePhoneForDial(tenant?.businessPhone);
+
+    const startSched = normalizeStartDateIso(input.startDate);
+    const endSched = normalizeEndDateIso(input.endDate, startSched.metaStartTime);
+
+    const stagedManifest =
+      input.mediaAssetId || input.mediaUrl
+        ? this.readUploadedMedia(tenantId, input.mediaAssetId || input.mediaUrl)?.manifest ?? null
+        : null;
+    const rawMediaType = input.mediaType ?? stagedManifest?.mediaType;
+    const mediaType: MetaAdMediaType =
+      rawMediaType === 'IMAGE' || rawMediaType === 'VIDEO'
+        ? rawMediaType
+        : input.mediaUrl
+          ? 'IMAGE'
+          : 'NONE';
+    const mediaLabel =
+      stagedManifest?.fileName ??
+      (mediaType !== 'NONE' ? `${mediaType.toLowerCase()} creative attached` : null);
+
+    const digitsPhone = (ctaPhoneNumber || '').replace(/\D/g, '');
+    const waUrl = digitsPhone
+      ? `https://wa.me/${digitsPhone}`
+      : 'https://jeenora.com';
     const defaultUrl =
       input.destinationUrl?.trim() ||
-      (digitsPhone.length >= 10
-        ? `https://wa.me/${digitsPhone.startsWith('91') ? digitsPhone : `91${digitsPhone.slice(-10)}`}`
-        : 'https://jeenora.com');
+      (callToActionType === 'CALL_NOW' && ctaPhoneNumber
+        ? `tel:${ctaPhoneNumber}`
+        : waUrl);
+
+    const formattedAudience =
+      input.targetAudience?.trim() ||
+      [
+        audienceSegments.length > 0 ? audienceSegments.join(', ') : `${industry} buyers`,
+        `Age ${ageMin}-${ageMax}`,
+        gender !== 'ALL' ? gender.toLowerCase() : null
+      ]
+        .filter(Boolean)
+        .join(' · ');
 
     if (input.campaignName && input.headline && input.primaryText) {
       return {
@@ -211,7 +445,17 @@ export class MetaAdsService {
         objective,
         dailyBudgetInr,
         city,
-        targetAudience: input.targetAudience?.trim() || `${industry} buyers in ${city}`,
+        targetAudience: formattedAudience,
+        audienceSegments,
+        ageMin,
+        ageMax,
+        gender,
+        callToActionType,
+        ctaPhoneNumber,
+        startDate: startSched.display,
+        endDate: endSched.display,
+        mediaType,
+        mediaLabel,
         headline: input.headline.trim(),
         primaryText: input.primaryText.trim(),
         destinationUrl: defaultUrl
@@ -222,15 +466,14 @@ export class MetaAdsService {
       const generated = await askDeepSeekJson({
         systemPrompt: [
           `You create high-converting Meta (Facebook/Instagram) Ad copy for "${businessName}" (${industry}).`,
-          `Location focus: ${city}. Language style: ${
-            tenant?.owner.preferredLanguage === 'ta'
-              ? 'Tamil + English friendly'
-              : tenant?.owner.preferredLanguage === 'hi'
-                ? 'Hindi + English friendly'
-                : 'Clear Indian business English (or match local audience language)'
+          `Location focus: ${city}. Language style: ${tenant?.owner.preferredLanguage === 'ta'
+            ? 'Tamil + English friendly'
+            : tenant?.owner.preferredLanguage === 'hi'
+              ? 'Hindi + English friendly'
+              : 'Clear Indian business English (or match local audience language)'
           }.`,
           tenant?.businessDetails ? `Business profile: ${tenant.businessDetails}` : '',
-          'Return strictly valid JSON: {"campaignName": string, "headline": string (<=60 chars), "primaryText": string (2 concise sentences, clear CTA), "targetAudience": string}.'
+          'Return strictly valid JSON: {"campaignName": string, "headline": string (<=45 chars), "primaryText": string (2 concise sentences with hook and clear CTA), "targetAudience": string}.'
         ]
           .filter(Boolean)
           .join(' '),
@@ -239,7 +482,9 @@ export class MetaAdsService {
           objective,
           city,
           dailyBudgetInr,
-          audienceHint: input.targetAudience ?? null
+          audienceHint: formattedAudience,
+          callToActionType,
+          offerOrDraftText: input.primaryText ?? null
         }),
         temperature: 0.4,
         maxTokens: 350,
@@ -253,7 +498,20 @@ export class MetaAdsService {
         objective,
         dailyBudgetInr,
         city,
-        targetAudience: input.targetAudience?.trim() || generated.targetAudience,
+        targetAudience:
+          audienceSegments.length > 0 || input.targetAudience
+            ? formattedAudience
+            : generated.targetAudience,
+        audienceSegments,
+        ageMin,
+        ageMax,
+        gender,
+        callToActionType,
+        ctaPhoneNumber,
+        startDate: startSched.display,
+        endDate: endSched.display,
+        mediaType,
+        mediaLabel,
         headline: input.headline?.trim() || generated.headline,
         primaryText: input.primaryText?.trim() || generated.primaryText,
         destinationUrl: defaultUrl
@@ -264,11 +522,21 @@ export class MetaAdsService {
         objective,
         dailyBudgetInr,
         city,
-        targetAudience: input.targetAudience?.trim() || `Buyers interested in ${industry} in ${city}`,
+        targetAudience: formattedAudience,
+        audienceSegments,
+        ageMin,
+        ageMax,
+        gender,
+        callToActionType,
+        ctaPhoneNumber,
+        startDate: startSched.display,
+        endDate: endSched.display,
+        mediaType,
+        mediaLabel,
         headline: input.headline?.trim() || `${businessName} · ${industry}`,
         primaryText:
           input.primaryText?.trim() ||
-          `Looking for quality ${industry.toLowerCase()} in ${city}? Message ${businessName} directly for catalog & wholesale pricing.`,
+          `Looking for ${industry.toLowerCase()} in ${city}? Contact ${businessName} now for full details.`,
         destinationUrl: defaultUrl
       };
     }
@@ -427,22 +695,43 @@ export class MetaAdsService {
     const geoLocations = await resolveGeoTargeting(ctx.accessToken, draft.city);
     const budgetMinor = Math.max(100, draft.dailyBudgetInr) * 100;
 
+    const startSched = normalizeStartDateIso(input.startDate);
+    const endSched = normalizeEndDateIso(input.endDate, startSched.metaStartTime);
+
+    const targetingObj: Record<string, unknown> = {
+      geo_locations: geoLocations,
+      age_min: draft.ageMin,
+      age_max: draft.ageMax
+    };
+    if (draft.gender === 'MALE') {
+      targetingObj['genders'] = [1];
+    } else if (draft.gender === 'FEMALE') {
+      targetingObj['genders'] = [2];
+    }
+
+    const adSetFields: Record<string, string> = {
+      name: `${draft.campaignName} · Ad Set`,
+      campaign_id: campaignId,
+      daily_budget: String(budgetMinor),
+      billing_event: 'IMPRESSIONS',
+      optimization_goal:
+        draft.objective === 'OUTCOME_TRAFFIC' || draft.callToActionType === 'CALL_NOW'
+          ? 'LINK_CLICKS'
+          : 'REACH',
+      bid_strategy: 'LOWEST_COST_WITHOUT_CAP',
+      targeting: JSON.stringify(targetingObj),
+      status: targetStatus
+    };
+    if (startSched.metaStartTime) {
+      adSetFields['start_time'] = startSched.metaStartTime;
+    }
+    if (endSched.metaEndTime) {
+      adSetFields['end_time'] = endSched.metaEndTime;
+    }
+
     const adSetRes = await postMetaForm<{ id: string }>(
       `/${encodeURIComponent(ctx.adAccountId)}/adsets`,
-      {
-        name: `${draft.campaignName} · Ad Set`,
-        campaign_id: campaignId,
-        daily_budget: String(budgetMinor),
-        billing_event: 'IMPRESSIONS',
-        optimization_goal: draft.objective === 'OUTCOME_TRAFFIC' ? 'LINK_CLICKS' : 'REACH',
-        bid_strategy: 'LOWEST_COST_WITHOUT_CAP',
-        targeting: JSON.stringify({
-          geo_locations: geoLocations,
-          age_min: 21,
-          age_max: 60
-        }),
-        status: targetStatus
-      },
+      adSetFields,
       ctx.accessToken
     );
 
@@ -471,26 +760,68 @@ export class MetaAdsService {
     let adId: string | null = null;
     let note: string | null =
       targetStatus === 'PAUSED'
-        ? 'Created as a paused draft in Meta Ads Manager. Tap Launch Live when ready.'
-        : 'Campaign and Ad Set are live in Meta Ads Manager.';
+        ? 'Created as a paused draft in Meta Ads Manager. Tap Approve & Launch when ready.'
+        : 'Campaign, Ad Set, and Creative are LIVE in Meta Ads Manager!';
 
     if (ctx.pageId) {
+      const uploadedMedia = input.mediaAssetId
+        ? await this.uploadStagedMediaToMeta({
+          tenantId,
+          adAccountId: ctx.adAccountId,
+          accessToken: ctx.accessToken,
+          mediaAssetId: input.mediaAssetId,
+          title: draft.headline
+        })
+        : {};
+
+      const webFallbackLink = draft.destinationUrl.startsWith('http')
+        ? draft.destinationUrl
+        : draft.ctaPhoneNumber
+          ? `https://wa.me/${draft.ctaPhoneNumber.replace(/\D/g, '')}`
+          : 'https://jeenora.com';
+
+      const ctaSpec =
+        draft.callToActionType === 'CALL_NOW'
+          ? {
+            type: 'CALL_NOW',
+            value: { link: draft.destinationUrl }
+          }
+          : draft.callToActionType === 'WHATSAPP_MESSAGE'
+            ? {
+              type: 'WHATSAPP_MESSAGE',
+              value: { link: webFallbackLink }
+            }
+            : {
+              type: draft.callToActionType,
+              value: { link: webFallbackLink }
+            };
+
+      const objectStorySpec: Record<string, unknown> = uploadedMedia.videoId
+        ? {
+          page_id: ctx.pageId,
+          video_data: {
+            video_id: uploadedMedia.videoId,
+            message: draft.primaryText,
+            title: draft.headline,
+            call_to_action: ctaSpec
+          }
+        }
+        : {
+          page_id: ctx.pageId,
+          link_data: {
+            link: webFallbackLink,
+            message: draft.primaryText,
+            name: draft.headline,
+            ...(uploadedMedia.imageHash ? { image_hash: uploadedMedia.imageHash } : {}),
+            call_to_action: ctaSpec
+          }
+        };
+
       const creativeRes = await postMetaForm<{ id: string }>(
         `/${encodeURIComponent(ctx.adAccountId)}/adcreatives`,
         {
           name: `${draft.campaignName} · Creative`,
-          object_story_spec: JSON.stringify({
-            page_id: ctx.pageId,
-            link_data: {
-              link: draft.destinationUrl,
-              message: draft.primaryText,
-              name: draft.headline,
-              call_to_action: {
-                type: 'LEARN_MORE',
-                value: { link: draft.destinationUrl }
-              }
-            }
-          })
+          object_story_spec: JSON.stringify(objectStorySpec)
         },
         ctx.accessToken
       );
@@ -509,12 +840,15 @@ export class MetaAdsService {
 
         if (adRes.ok) {
           adId = adRes.data.id;
+          if (uploadedMedia.note) {
+            note = `${note} ${uploadedMedia.note}`;
+          }
         } else {
           logger.warn(
             { tenantId, campaignId, adSetId, body: adRes.rawBody },
             'Meta Ad creation failed after Ad Set'
           );
-          note = `Campaign & Ad Set created in Meta Ads Manager; attach creative/image in Ads Manager (${adRes.message}).`;
+          note = `Campaign & Ad Set created in Meta Ads Manager; attach creative in Ads Manager (${adRes.message}).`;
         }
       } else {
         logger.warn(

@@ -291,7 +291,12 @@ Before launching campaigns, ensure proper tracking and account setup.
 
 ---
 
-## Tool Integrations
+## Tool Integrations & Execution Playbooks
+
+- **Indian SMB Meta Ads Interactive Execution**: See [references/meta-ads-indian-smb.md](references/meta-ads-indian-smb.md) — **MUST read before running Meta (Facebook/Instagram) Ad campaigns**, covers Step 1 (Campaign & Audience Segments) -> Step 2 (Image/Video Media, `CALL_NOW`/WhatsApp CTA, Start/End Dates, Direct Launch) -> `meta_ads__create_campaign`.
+- **Audience Targeting**: See [references/audience-targeting.md](references/audience-targeting.md)
+- **Ad Copy Templates**: See [references/ad-copy-templates.md](references/ad-copy-templates.md)
+- **Platform Setup Checklists**: See [references/platform-setup-checklists.md](references/platform-setup-checklists.md)
 
 For implementation, see the [tools registry](../../tools/REGISTRY.md). Key advertising platforms:
 

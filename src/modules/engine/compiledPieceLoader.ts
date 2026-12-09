@@ -4,12 +4,14 @@ import path from 'node:path';
 import { env } from '../../config/env.js';
 import { logger } from '../../config/logger.js';
 import {
+  ApFile,
   createFilesService,
   createMemoryStore,
   type Piece,
   type PieceRunContext
 } from './apRuntimeShim.js';
 import type { DecryptedPieceCredentials, PieceCategory, PieceCredentialField } from './pieces/types.js';
+import { tenantFilesService } from './tenantFiles.service.js';
 
 export interface CompiledPropMeta {
   type: string;
@@ -224,13 +226,155 @@ export function buildPieceAuthValue(
     };
   }
   if (meta.auth.authType === 'CUSTOM') {
-    return {
+    const customProps: Record<string, unknown> = {
       ...credentials.metadata,
-      ...(credentials.apiKey ? { apiKey: credentials.apiKey } : {}),
-      ...(credentials.accessToken ? { access_token: credentials.accessToken } : {})
+      ...(credentials.apiKey ? { apiKey: credentials.apiKey, api_key: credentials.apiKey } : {}),
+      ...(credentials.accessToken
+        ? { access_token: credentials.accessToken, accessToken: credentials.accessToken }
+        : {}),
+      ...(credentials.externalAccountId ? { externalAccountId: credentials.externalAccountId } : {}),
+      ...(typeof credentials.metadata['wabaId'] === 'string' &&
+      !credentials.metadata['businessAccountId']
+        ? { businessAccountId: credentials.metadata['wabaId'] }
+        : {})
+    };
+    return {
+      ...customProps,
+      props: customProps
     };
   }
   return credentials.apiKey ?? credentials.accessToken ?? '';
+}
+
+export function hydrateCompiledProps(params: {
+  meta: CompiledCatalogPiece;
+  actionOrTriggerKey?: string;
+  propsValue: Record<string, unknown>;
+  tenantId?: string;
+}): Record<string, unknown> {
+  const actionMeta = params.actionOrTriggerKey
+    ? params.meta.actions.find((a) => a.key === params.actionOrTriggerKey) ??
+      params.meta.triggers.find((t) => t.key === params.actionOrTriggerKey)
+    : undefined;
+  const propsSchema = actionMeta?.props ?? {};
+  const hydrated: Record<string, unknown> = { ...params.propsValue };
+
+  for (const [key, val] of Object.entries(hydrated)) {
+    const fileId = tenantFilesService.extractFileIdFromValue(val);
+    if (!fileId) {
+      continue;
+    }
+    const found = tenantFilesService.readUploadedFile(fileId, params.tenantId);
+    if (!found) {
+      continue;
+    }
+    const propDef = propsSchema[key];
+    if (propDef?.type === 'FILE') {
+      hydrated[key] = new ApFile(
+        found.manifest.fileName,
+        found.buffer,
+        found.manifest.extension
+      );
+    } else if (/url|link|media/i.test(key)) {
+      hydrated[key] = found.manifest.url;
+    } else {
+      hydrated[key] = fileId;
+    }
+  }
+
+  return hydrated;
+}
+
+export async function resolveCompiledPropOptions(params: {
+  appKey: string;
+  actionOrTriggerKey: string;
+  propKey: string;
+  credentials: DecryptedPieceCredentials | null;
+  propsValue?: Record<string, unknown>;
+  tenantId?: string;
+}): Promise<{
+  disabled?: boolean;
+  placeholder?: string;
+  options: Array<{ label: string; value: unknown }>;
+}> {
+  const compiled = loadCompiledPieceModule(params.appKey);
+  if (!compiled) {
+    return { options: [] };
+  }
+  const metaAction =
+    compiled.meta.actions.find((a) => a.key === params.actionOrTriggerKey) ??
+    compiled.meta.triggers.find((t) => t.key === params.actionOrTriggerKey);
+  const metaProp = metaAction?.props?.[params.propKey];
+  if (metaProp?.options && metaProp.options.length > 0) {
+    return { options: metaProp.options.slice(0, 60) };
+  }
+
+  const runtimeTarget =
+    compiled.piece.getAction(params.actionOrTriggerKey) ??
+    compiled.piece.getTrigger(params.actionOrTriggerKey);
+  const runtimeProp = (
+    runtimeTarget as {
+      props?: Record<
+        string,
+        {
+          options?: (ctx: Record<string, unknown>) => Promise<{
+            disabled?: boolean;
+            placeholder?: string;
+            options?: Array<{ label: string; value: unknown }>;
+          }>;
+        }
+      >;
+    } | undefined
+  )?.props?.[params.propKey];
+
+  if (!runtimeProp || typeof runtimeProp.options !== 'function') {
+    return { options: [] };
+  }
+
+  if (compiled.meta.auth.required && !params.credentials) {
+    return {
+      disabled: true,
+      placeholder: `Connect ${compiled.meta.displayName} first or enter value manually`,
+      options: []
+    };
+  }
+
+  const hydratedProps = hydrateCompiledProps({
+    meta: compiled.meta,
+    actionOrTriggerKey: params.actionOrTriggerKey,
+    propsValue: params.propsValue ?? {},
+    tenantId: params.tenantId
+  });
+  const { context } = buildCompiledPieceContext({
+    meta: compiled.meta,
+    credentials: params.credentials,
+    propsValue: hydratedProps
+  });
+
+  try {
+    const res = await runtimeProp.options({
+      auth: context.auth,
+      propsValue: context.propsValue,
+      store: context.store,
+      files: context.files,
+      server: context.server
+    });
+    return {
+      disabled: res?.disabled,
+      placeholder: res?.placeholder,
+      options: Array.isArray(res?.options) ? res.options.slice(0, 60) : []
+    };
+  } catch (err) {
+    logger.warn(
+      { err, appKey: params.appKey, propKey: params.propKey },
+      'Dynamic piece prop option resolution failed'
+    );
+    return {
+      disabled: true,
+      placeholder: err instanceof Error ? err.message : 'Unable to load live options',
+      options: []
+    };
+  }
 }
 
 export function buildCompiledPieceContext(params: {
@@ -240,6 +384,8 @@ export function buildCompiledPieceContext(params: {
   initialStoreState?: Record<string, unknown>;
   webhookUrl?: string;
   payload?: PieceRunContext['payload'];
+  tenantId?: string;
+  actionOrTriggerKey?: string;
 }): {
   context: PieceRunContext;
   getStoreSnapshot: () => Record<string, unknown>;
@@ -247,10 +393,16 @@ export function buildCompiledPieceContext(params: {
   const { store, snapshot } = createMemoryStore(params.initialStoreState);
   const files = createFilesService();
   const baseUrl = env.SERVER_PUBLIC_BASE_URL.replace(/\/+$/, '');
+  const hydratedProps = hydrateCompiledProps({
+    meta: params.meta,
+    actionOrTriggerKey: params.actionOrTriggerKey,
+    propsValue: params.propsValue,
+    tenantId: params.tenantId
+  });
 
   const context: PieceRunContext = {
     auth: buildPieceAuthValue(params.meta, params.credentials),
-    propsValue: params.propsValue,
+    propsValue: hydratedProps,
     store,
     files,
     server: {

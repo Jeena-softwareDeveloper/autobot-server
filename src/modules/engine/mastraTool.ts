@@ -20,6 +20,7 @@ export interface AgentUiWidget {
     | 'META_AD_CAMPAIGN'
     | 'META_AD_PREVIEW'
     | 'SOCIAL_POST_PREVIEW'
+    | 'ACTION_PREVIEW'
     | 'CONNECT_APP'
     | 'ACTION_IDEAS'
     | 'TASK_MENU'

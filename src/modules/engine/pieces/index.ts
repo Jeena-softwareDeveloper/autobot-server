@@ -1,28 +1,9 @@
-import { hubspotPiece, shopifyPiece } from './commerceCrm.pieces.js';
-import { gmailPiece, googleDrivePiece, googleSheetsPiece } from './google.pieces.js';
-import {
-  facebookLeadsPiece,
-  facebookPagesPiece,
-  instagramBusinessPiece,
-  metaAdsPiece,
-  whatsappPiece
-} from './meta.pieces.js';
-import { slackPiece, telegramBotPiece } from './messaging.pieces.js';
+import { metaAdsPiece, whatsappPiece } from './meta.pieces.js';
 import type { EnginePieceDefinition } from './types.js';
 
 export const ALL_ENGINE_PIECES: EnginePieceDefinition[] = [
   metaAdsPiece,
-  facebookPagesPiece,
-  facebookLeadsPiece,
-  instagramBusinessPiece,
-  whatsappPiece,
-  gmailPiece,
-  googleSheetsPiece,
-  googleDrivePiece,
-  shopifyPiece,
-  hubspotPiece,
-  slackPiece,
-  telegramBotPiece
+  whatsappPiece
 ];
 
 export const PIECE_REGISTRY = new Map<string, EnginePieceDefinition>(

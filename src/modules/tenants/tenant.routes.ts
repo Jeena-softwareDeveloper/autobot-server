@@ -176,6 +176,16 @@ export async function tenantRoutes(app: FastifyInstance): Promise<void> {
     tenantController.polishBusinessDetails.bind(tenantController)
   );
 
+  app.post(
+    '/files/upload',
+    {
+      preHandler: [authMiddleware, tenantGuard]
+    },
+    tenantController.uploadTenantFile.bind(tenantController)
+  );
+
+  app.get('/files/:fileId', tenantController.serveTenantFile.bind(tenantController));
+
   app.get(
     '/meta-ads/campaigns',
     {
@@ -263,6 +273,16 @@ export async function singularTenantOnboardingRoutes(
     },
     tenantController.polishBusinessDetails.bind(tenantController)
   );
+
+  app.post(
+    '/files/upload',
+    {
+      preHandler: [authMiddleware, tenantGuard]
+    },
+    tenantController.uploadTenantFile.bind(tenantController)
+  );
+
+  app.get('/files/:fileId', tenantController.serveTenantFile.bind(tenantController));
 
   app.get(
     '/meta-ads/campaigns',

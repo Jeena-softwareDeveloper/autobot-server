@@ -1,41 +1,35 @@
-import { z } from 'zod';
-import { parseMetaErrorMessage } from '../../../integrations/metaError.js';
-import { metaAdsService } from '../../tenants/metaAds.service.js';
 import { whatsappService } from '../../whatsapp/whatsapp.service.js';
+import { metaAdsService } from '../../tenants/metaAds.service.js';
+import { z } from 'zod';
 import type { EnginePieceDefinition } from './types.js';
 
-const GRAPH_BASE = 'https://graph.facebook.com/v21.0';
-
 async function fetchMetaJson<T>(
-  path: string,
+  pathUrl: string,
   accessToken: string,
   options?: { method?: 'GET' | 'POST'; body?: Record<string, string> }
 ): Promise<T> {
-  const isPost = options?.method === 'POST';
-  const res = await fetch(`${GRAPH_BASE}${path}`, {
+  const url = pathUrl.startsWith('http')
+    ? pathUrl
+    : `https://graph.facebook.com/v21.0${pathUrl}`;
+  const res = await fetch(url, {
     method: options?.method ?? 'GET',
     headers: {
       Authorization: `Bearer ${accessToken}`,
-      ...(isPost ? { 'Content-Type': 'application/x-www-form-urlencoded' } : {})
+      ...(options?.body ? { 'Content-Type': 'application/x-www-form-urlencoded' } : {})
     },
-    ...(isPost && options?.body
-      ? { body: new URLSearchParams(options.body).toString() }
-      : {}),
+    ...(options?.body ? { body: new URLSearchParams(options.body).toString() } : {}),
     signal: AbortSignal.timeout(12000)
   });
 
   const raw = await res.text().catch(() => '');
   if (!res.ok) {
-    throw new Error(parseMetaErrorMessage(raw) ?? `Meta Graph HTTP ${res.status}`);
+    throw new Error(`Meta API HTTP ${res.status}: ${raw.slice(0, 220)}`);
   }
-  return JSON.parse(raw) as T;
+  return raw ? (JSON.parse(raw) as T) : ({} as T);
 }
 
 async function resolveMetaProfile(accessToken: string) {
-  const me = await fetchMetaJson<{ id?: string; name?: string }>(
-    '/me?fields=id,name',
-    accessToken
-  );
+  const me = await fetchMetaJson<{ id?: string; name?: string }>('/me?fields=id,name', accessToken);
   return {
     externalAccountId: me.id ?? 'meta_user',
     accountLabel: me.name ?? 'Meta Business Account'
@@ -90,7 +84,19 @@ export const metaAdsPiece: EnginePieceDefinition = {
           .optional(),
         dailyBudgetInr: z.number().min(100).max(500000).optional(),
         city: z.string().trim().min(2).max(120).optional(),
-        targetAudience: z.string().trim().min(2).max(160).optional(),
+        targetAudience: z.string().trim().min(2).max(200).optional(),
+        audienceSegments: z.array(z.string().trim().min(1).max(80)).max(12).optional(),
+        ageMin: z.number().int().min(18).max(64).optional(),
+        ageMax: z.number().int().min(18).max(65).optional(),
+        gender: z.enum(['ALL', 'MALE', 'FEMALE']).optional(),
+        callToActionType: z
+          .enum(['CALL_NOW', 'WHATSAPP_MESSAGE', 'LEARN_MORE', 'SIGN_UP'])
+          .optional(),
+        ctaPhoneNumber: z.string().trim().max(24).optional(),
+        startDate: z.string().trim().max(40).optional(),
+        endDate: z.string().trim().max(40).optional(),
+        mediaType: z.enum(['NONE', 'IMAGE', 'VIDEO']).optional(),
+        mediaAssetId: z.string().trim().max(120).optional(),
         headline: z.string().trim().min(2).max(100).optional(),
         primaryText: z.string().trim().min(5).max(500).optional(),
         activateImmediately: z.boolean().optional()
@@ -109,6 +115,28 @@ export const metaAdsPiece: EnginePieceDefinition = {
           city: typeof input['city'] === 'string' ? input['city'] : undefined,
           targetAudience:
             typeof input['targetAudience'] === 'string' ? input['targetAudience'] : undefined,
+          audienceSegments: Array.isArray(input['audienceSegments'])
+            ? input['audienceSegments'].map(String)
+            : undefined,
+          ageMin: typeof input['ageMin'] === 'number' ? input['ageMin'] : undefined,
+          ageMax: typeof input['ageMax'] === 'number' ? input['ageMax'] : undefined,
+          gender:
+            input['gender'] === 'MALE' || input['gender'] === 'FEMALE' || input['gender'] === 'ALL'
+              ? input['gender']
+              : undefined,
+          callToActionType:
+            typeof input['callToActionType'] === 'string'
+              ? (input['callToActionType'] as 'CALL_NOW' | 'WHATSAPP_MESSAGE' | 'LEARN_MORE' | 'SIGN_UP')
+              : undefined,
+          ctaPhoneNumber:
+            typeof input['ctaPhoneNumber'] === 'string' ? input['ctaPhoneNumber'] : undefined,
+          startDate: typeof input['startDate'] === 'string' ? input['startDate'] : undefined,
+          endDate: typeof input['endDate'] === 'string' ? input['endDate'] : undefined,
+          mediaType:
+            input['mediaType'] === 'IMAGE' || input['mediaType'] === 'VIDEO' || input['mediaType'] === 'NONE'
+              ? input['mediaType']
+              : undefined,
+          mediaAssetId: typeof input['mediaAssetId'] === 'string' ? input['mediaAssetId'] : undefined,
           headline: typeof input['headline'] === 'string' ? input['headline'] : undefined,
           primaryText: typeof input['primaryText'] === 'string' ? input['primaryText'] : undefined,
           activateImmediately: Boolean(input['activateImmediately'])
@@ -139,194 +167,6 @@ export const metaAdsPiece: EnginePieceDefinition = {
           String(input['campaignId']),
           input['status'] as 'ACTIVE' | 'PAUSED'
         );
-      }
-    }
-  ]
-};
-
-export const facebookPagesPiece: EnginePieceDefinition = {
-  appKey: 'facebook_pages',
-  displayName: 'Facebook Pages',
-  description: 'Manage Facebook Pages, list pages, and publish posts for your business.',
-  category: 'MARKETING',
-  authType: 'OAUTH2',
-  authUrl: 'https://www.facebook.com/v21.0/dialog/oauth',
-  tokenUrl: 'https://graph.facebook.com/oauth/access_token',
-  scopes: ['pages_show_list', 'pages_manage_posts', 'business_management', 'pages_read_engagement'],
-  resolveAccountInfo: resolveMetaProfile,
-  actions: [
-    {
-      key: 'list_managed_pages',
-      name: 'List Managed Pages',
-      description: 'List Facebook Pages managed by the connected account.',
-      inputSchema: z.object({}),
-      execute: async (_input, credentials) => {
-        if (!credentials.accessToken) throw new Error('Missing Facebook Pages access token');
-        return fetchMetaJson<{ data: Array<{ id: string; name: string }> }>(
-          '/me/accounts?fields=id,name,category',
-          credentials.accessToken
-        );
-      }
-    },
-    {
-      key: 'create_page_post',
-      name: 'Publish Facebook Page Post',
-      description: 'Publish a text/link post to a connected Facebook Page.',
-      requiresApproval: true,
-      previewType: 'SOCIAL_POST_PREVIEW',
-      inputSchema: z.object({
-        pageId: z.string().trim().min(2).optional(),
-        message: z.string().trim().min(3).max(2000),
-        link: z.string().url().optional()
-      }),
-      execute: async (input, credentials) => {
-        if (!credentials.accessToken) throw new Error('Missing Facebook Pages access token');
-        const pagesRes = await fetchMetaJson<{
-          data?: Array<{ id: string; name: string; access_token?: string }>;
-        }>('/me/accounts?fields=id,name,access_token', credentials.accessToken);
-        const requestedId = typeof input['pageId'] === 'string' ? input['pageId'] : undefined;
-        const page =
-          (requestedId ? pagesRes.data?.find((p) => p.id === requestedId) : undefined) ??
-          pagesRes.data?.[0];
-        if (!page?.id || !page.access_token) {
-          throw new Error('No managed Facebook Page found on connected account');
-        }
-        const postBody: Record<string, string> = {
-          message: String(input['message'])
-        };
-        if (typeof input['link'] === 'string') {
-          postBody['link'] = input['link'];
-        }
-        const posted = await fetchMetaJson<{ id: string }>(
-          `/${encodeURIComponent(page.id)}/feed`,
-          page.access_token,
-          { method: 'POST', body: postBody }
-        );
-        return { postId: posted.id, pageId: page.id, pageName: page.name };
-      }
-    }
-  ]
-};
-
-export const facebookLeadsPiece: EnginePieceDefinition = {
-  appKey: 'facebook_leads',
-  displayName: 'Facebook Leads',
-  description: 'Capture and fetch Meta Lead Ad forms and instant lead submissions.',
-  category: 'MARKETING',
-  authType: 'OAUTH2',
-  authUrl: 'https://www.facebook.com/v21.0/dialog/oauth',
-  tokenUrl: 'https://graph.facebook.com/oauth/access_token',
-  scopes: ['pages_show_list', 'leads_retrieval', 'pages_manage_ads', 'pages_read_engagement'],
-  resolveAccountInfo: resolveMetaProfile,
-  actions: [
-    {
-      key: 'list_lead_forms',
-      name: 'List Page Lead Forms',
-      description: 'Fetch Facebook Lead Generation forms on managed pages.',
-      inputSchema: z.object({
-        pageId: z.string().trim().optional()
-      }),
-      execute: async (input, credentials) => {
-        if (!credentials.accessToken) throw new Error('Missing Facebook Leads access token');
-        const pagesRes = await fetchMetaJson<{
-          data?: Array<{ id: string; name: string; access_token?: string }>;
-        }>('/me/accounts?fields=id,name,access_token', credentials.accessToken);
-        const requestedId = typeof input['pageId'] === 'string' ? input['pageId'] : undefined;
-        const page =
-          (requestedId ? pagesRes.data?.find((p) => p.id === requestedId) : undefined) ??
-          pagesRes.data?.[0];
-        if (!page?.id || !page.access_token) {
-          return { forms: [] };
-        }
-        const forms = await fetchMetaJson<{ data?: Array<{ id: string; name: string; status?: string }> }>(
-          `/${encodeURIComponent(page.id)}/leadgen_forms?fields=id,name,status`,
-          page.access_token
-        );
-        return { pageId: page.id, pageName: page.name, forms: forms.data ?? [] };
-      }
-    }
-  ]
-};
-
-export const instagramBusinessPiece: EnginePieceDefinition = {
-  appKey: 'instagram_business',
-  displayName: 'Instagram Business',
-  description: 'Publish Instagram Business posts, list media, and check profile insights.',
-  category: 'MARKETING',
-  authType: 'OAUTH2',
-  authUrl: 'https://www.facebook.com/v21.0/dialog/oauth',
-  tokenUrl: 'https://graph.facebook.com/oauth/access_token',
-  scopes: [
-    'instagram_basic',
-    'instagram_content_publish',
-    'instagram_manage_comments',
-    'instagram_manage_insights',
-    'business_management',
-    'pages_show_list',
-    'pages_read_engagement'
-  ],
-  resolveAccountInfo: resolveMetaProfile,
-  actions: [
-    {
-      key: 'list_recent_media',
-      name: 'List Instagram Media',
-      description: 'Fetch recent Instagram posts and engagement metrics.',
-      inputSchema: z.object({}),
-      execute: async (_input, credentials) => {
-        if (!credentials.accessToken) throw new Error('Missing Instagram access token');
-        const pages = await fetchMetaJson<{
-          data?: Array<{ id: string; instagram_business_account?: { id: string; username?: string } }>;
-        }>('/me/accounts?fields=id,instagram_business_account{id,username}', credentials.accessToken);
-        const igAccount = pages.data?.find((p) => p.instagram_business_account?.id)?.instagram_business_account;
-        if (!igAccount?.id) {
-          throw new Error('No Instagram Business account linked to your Facebook Page');
-        }
-        const media = await fetchMetaJson<{ data?: Array<Record<string, unknown>> }>(
-          `/${encodeURIComponent(igAccount.id)}/media?fields=id,caption,media_type,permalink,timestamp,like_count,comments_count&limit=10`,
-          credentials.accessToken
-        );
-        return { igAccountId: igAccount.id, username: igAccount.username, media: media.data ?? [] };
-      }
-    },
-    {
-      key: 'publish_photo_post',
-      name: 'Publish Instagram Post',
-      description: 'Publish an image post with caption to connected Instagram Business account.',
-      requiresApproval: true,
-      previewType: 'SOCIAL_POST_PREVIEW',
-      inputSchema: z.object({
-        imageUrl: z.string().url(),
-        caption: z.string().trim().min(1).max(2200)
-      }),
-      execute: async (input, credentials) => {
-        if (!credentials.accessToken) throw new Error('Missing Instagram access token');
-        const pages = await fetchMetaJson<{
-          data?: Array<{ id: string; instagram_business_account?: { id: string } }>;
-        }>('/me/accounts?fields=id,instagram_business_account{id}', credentials.accessToken);
-        const igAccountId = pages.data?.find((p) => p.instagram_business_account?.id)?.instagram_business_account?.id;
-        if (!igAccountId) {
-          throw new Error('No linked Instagram Business account found');
-        }
-        const container = await fetchMetaJson<{ id: string }>(
-          `/${encodeURIComponent(igAccountId)}/media`,
-          credentials.accessToken,
-          {
-            method: 'POST',
-            body: {
-              image_url: String(input['imageUrl']),
-              caption: String(input['caption'])
-            }
-          }
-        );
-        const published = await fetchMetaJson<{ id: string }>(
-          `/${encodeURIComponent(igAccountId)}/media_publish`,
-          credentials.accessToken,
-          {
-            method: 'POST',
-            body: { creation_id: container.id }
-          }
-        );
-        return { igAccountId, mediaId: published.id };
       }
     }
   ]

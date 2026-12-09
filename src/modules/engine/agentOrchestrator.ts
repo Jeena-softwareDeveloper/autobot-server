@@ -22,8 +22,9 @@ import {
 import { leadService } from '../leads/lead.service.js';
 import { recoveryService } from '../recovery/recovery.service.js';
 import { knowledgeRepository } from '../tenants/knowledge.repository.js';
-import { metaAdsService } from '../tenants/metaAds.service.js';
 import { tenantService } from '../tenants/tenant.service.js';
+import { automationEngine } from './automationEngine.js';
+import { getCompiledPieceMeta, type CompiledPropMeta } from './compiledPieceLoader.js';
 import {
   createTool,
   toDeepSeekToolDefinition,
@@ -32,12 +33,13 @@ import {
   type AgentUiWidget,
   type AnyRegisteredAgentTool
 } from './mastraTool.js';
-import { automationEngine } from './automationEngine.js';
-import { getCompiledPieceMeta, type CompiledPropMeta } from './compiledPieceLoader.js';
 import { mcpManager, type TenantMcpToolDescriptor } from './mcpManager.js';
 import { getEnginePiece } from './pieces/index.js';
 import {
-  getSkillMetadataCatalog,
+  getBusinessSkillCatalog,
+  loadSkillPlaybook,
+  readSkillResource,
+  searchSkills,
   selectRelevantSkills,
   type LoadedAgentSkill
 } from './skillsRegistry.js';
@@ -46,7 +48,7 @@ import {
   universalIntegrations
 } from './universalIntegrations.js';
 
-const MAX_AGENT_STEPS = 5;
+const MAX_AGENT_STEPS = 10;
 
 export interface OrchestratorRunInput {
   tenantId: string;
@@ -105,98 +107,6 @@ async function savePendingAction(params: {
     select: { id: true }
   });
   return row.id;
-}
-
-function buildMetaAdSetupQuestionsWidget(
-  businessName: string,
-  businessCategory: string,
-  city?: string | null
-): AgentUiWidget {
-  const categorySuffix =
-    businessCategory && businessCategory !== 'General' ? ` (${businessCategory})` : '';
-  return {
-    type: 'GUIDED_QUESTIONS',
-    data: {
-      workflowKey: 'meta_ads_create',
-      title: 'Meta Ad Campaign Setup',
-      subtitle: `Fill these quick details so Jeenu can prepare your Meta Ad for ${businessName}`,
-      submitLabel: 'Create Meta Ad Preview',
-      questions: [
-        {
-          id: 'objective',
-          label: 'Ad Goal',
-          type: 'choice',
-          required: true,
-          defaultValue: 'OUTCOME_ENGAGEMENT',
-          options: [
-            { label: 'WhatsApp Chats', value: 'OUTCOME_ENGAGEMENT' },
-            { label: 'Calls & Inquiries', value: 'OUTCOME_TRAFFIC' },
-            { label: 'Lead Form Inquiries', value: 'OUTCOME_LEADS' },
-            { label: 'Local Brand Reach', value: 'OUTCOME_AWARENESS' }
-          ]
-        },
-        {
-          id: 'dailyBudgetInr',
-          label: 'Daily Budget (₹)',
-          type: 'choice',
-          allowCustom: true,
-          required: true,
-          defaultValue: '500',
-          placeholder: 'e.g. 500',
-          options: [
-            { label: '₹200 / day', value: '200' },
-            { label: '₹500 / day', value: '500' },
-            { label: '₹1,000 / day', value: '1000' },
-            { label: '₹2,000 / day', value: '2000' }
-          ]
-        },
-        {
-          id: 'city',
-          label: 'Target City / Area',
-          type: 'text',
-          required: true,
-          defaultValue: city?.trim() || '',
-          placeholder: 'e.g. Target city or 5 km radius'
-        },
-        {
-          id: 'offerFocus',
-          label: 'Offer / Service Highlight',
-          type: 'text',
-          required: true,
-          placeholder: `Key offer or service for ${businessName}${categorySuffix}`
-        }
-      ]
-    }
-  };
-}
-
-function parseSubmittedMetaAdAnswers(message: string): {
-  objective?: 'OUTCOME_TRAFFIC' | 'OUTCOME_ENGAGEMENT' | 'OUTCOME_LEADS' | 'OUTCOME_AWARENESS';
-  dailyBudgetInr?: number;
-  city?: string;
-  primaryText?: string;
-} {
-  const objectiveMatch = /\(objective\):\s*[^\n]*?\b(OUTCOME_ENGAGEMENT|OUTCOME_TRAFFIC|OUTCOME_LEADS|OUTCOME_AWARENESS)\b/i.exec(
-    message
-  );
-  const budgetMatch = /\(dailyBudgetInr\):\s*[^\d\n]*(\d+)/i.exec(message);
-  const cityMatch = /\(city\):\s*([^\n]+)/i.exec(message);
-  const offerMatch = /\(offerFocus\):\s*([^\n]+)/i.exec(message);
-
-  return {
-    ...(objectiveMatch?.[1]
-      ? {
-          objective: objectiveMatch[1].toUpperCase() as
-            | 'OUTCOME_TRAFFIC'
-            | 'OUTCOME_ENGAGEMENT'
-            | 'OUTCOME_LEADS'
-            | 'OUTCOME_AWARENESS'
-        }
-      : {}),
-    ...(budgetMatch?.[1] ? { dailyBudgetInr: Number(budgetMatch[1]) } : {}),
-    ...(cityMatch?.[1]?.trim() ? { city: cityMatch[1].trim() } : {}),
-    ...(offerMatch?.[1]?.trim() ? { primaryText: offerMatch[1].trim() } : {})
-  };
 }
 
 function describeLanguageInstruction(preferredLanguage?: string): string {
@@ -301,42 +211,85 @@ async function generateGrowthActionIdeas(
   }
 }
 
-function buildZodObjectFromCompiledProps(
-  props: Record<string, CompiledPropMeta>
-): z.ZodObject<z.ZodRawShape> {
-  const shape: z.ZodRawShape = {};
+function describeZodFieldSchema(schema: z.ZodTypeAny): {
+  type: string;
+  required: boolean;
+  description: string;
+  options?: Array<{ label: string; value: string }>;
+} {
+  let inner: z.ZodTypeAny = schema;
+  let required = true;
+  let description = inner.description ?? '';
+
+  for (let i = 0; i < 6; i += 1) {
+    if (inner instanceof z.ZodOptional || inner instanceof z.ZodDefault || inner instanceof z.ZodNullable) {
+      if (inner instanceof z.ZodOptional || inner instanceof z.ZodNullable) {
+        required = false;
+      }
+      if (inner instanceof z.ZodDefault) {
+        required = false;
+      }
+      inner = (inner as { _def: { innerType: z.ZodTypeAny } })._def.innerType;
+      description = description || inner.description || '';
+    } else {
+      break;
+    }
+  }
+
+  if (inner instanceof z.ZodEnum) {
+    const vals = (inner._def as { values: string[] }).values ?? [];
+    return {
+      type: 'STATIC_DROPDOWN',
+      required,
+      description,
+      options: vals.map((v) => ({ label: v, value: v }))
+    };
+  }
+  if (inner instanceof z.ZodNumber) {
+    return { type: 'NUMBER', required, description };
+  }
+  if (inner instanceof z.ZodBoolean) {
+    return { type: 'CHECKBOX', required, description };
+  }
+  if (inner instanceof z.ZodArray) {
+    return { type: 'ARRAY', required, description };
+  }
+  return { type: 'SHORT_TEXT', required, description };
+}
+
+function summarizeCompiledProps(props: Record<string, CompiledPropMeta>) {
+  const out: Record<
+    string,
+    {
+      type: string;
+      displayName: string;
+      required: boolean;
+      description?: string;
+      defaultValue?: unknown;
+      optionsCount?: number;
+      options?: Array<{ label: string; value: unknown }>;
+    }
+  > = {};
+
   for (const [key, prop] of Object.entries(props)) {
     if (!prop || prop.type === 'MARKDOWN') {
       continue;
     }
-    let field: z.ZodTypeAny;
-    switch (prop.type) {
-      case 'NUMBER':
-        field = z.number();
-        break;
-      case 'CHECKBOX':
-        field = z.boolean();
-        break;
-      case 'ARRAY':
-      case 'MULTI_SELECT_DROPDOWN':
-      case 'STATIC_MULTI_SELECT_DROPDOWN':
-        field = z.array(z.unknown());
-        break;
-      case 'OBJECT':
-      case 'JSON':
-      case 'DYNAMIC':
-        field = z.record(z.unknown());
-        break;
-      default:
-        field = z.string();
-        break;
-    }
-    if (prop.description || prop.displayName) {
-      field = field.describe((prop.description || prop.displayName).slice(0, 180));
-    }
-    shape[key] = prop.required ? field : field.optional();
+    out[key] = {
+      type: prop.type,
+      displayName: prop.displayName,
+      required: Boolean(prop.required),
+      ...(prop.description ? { description: prop.description.slice(0, 140) } : {}),
+      ...(prop.defaultValue !== undefined ? { defaultValue: prop.defaultValue } : {}),
+      ...(Array.isArray(prop.options) && prop.options.length > 0
+        ? {
+            optionsCount: prop.options.length,
+            options: prop.options.slice(0, 15)
+          }
+        : {})
+    };
   }
-  return z.object(shape);
+  return out;
 }
 
 function buildZodObjectFromJsonSchema(
@@ -873,9 +826,72 @@ function buildCoreTools(
     }),
 
     createTool({
+      id: 'search_skills',
+      description:
+        'Search the business & marketing Skills Hub for playbooks matching a topic (e.g. "meta ads", "ad creative", "whatsapp", "pricing", "marketing ideas").',
+      inputSchema: z.object({
+        query: z.string().trim().min(2).max(120)
+      }),
+      execute: async (input) => {
+        const matches = searchSkills(String(input['query']), 8);
+        return {
+          summary:
+            matches.length > 0
+              ? JSON.stringify(matches)
+              : 'No matching skill found. Use core tools directly.'
+        };
+      }
+    }),
+
+    createTool({
+      id: 'load_skill',
+      description:
+        'OpenClaw Phase 2: Load the full SKILL.md playbook instructions and list of bundled reference docs for a skillKey before executing complex marketing, ads, or growth workflows.',
+      inputSchema: z.object({
+        skillKey: z.string().trim().min(2).max(80)
+      }),
+      execute: async (input) => {
+        const loaded = loadSkillPlaybook(String(input['skillKey']));
+        if (!loaded.found || !loaded.skill) {
+          return { summary: loaded.error ?? 'Skill not found.' };
+        }
+        return {
+          summary: JSON.stringify({
+            key: loaded.skill.key,
+            name: loaded.skill.name,
+            resources: loaded.skill.resources,
+            instructions: loaded.skill.content
+          })
+        };
+      }
+    }),
+
+    createTool({
+      id: 'read_skill_resource',
+      description:
+        'OpenClaw Phase 3: Read a bundled reference document inside a skill (for example "paid-ads/references/meta-ads-indian-smb.md" or "paid-ads/references/audience-targeting.md") for exact step-by-step instructions and targeting templates.',
+      inputSchema: z.object({
+        skillKey: z.string().trim().min(2).max(80),
+        resourcePath: z.string().trim().min(2).max(200)
+      }),
+      execute: async (input) => {
+        const res = readSkillResource(
+          String(input['skillKey']),
+          String(input['resourcePath'])
+        );
+        if (!res.found || !res.content) {
+          return { summary: res.error ?? 'Skill resource not found.' };
+        }
+        return {
+          summary: `[Resource: ${res.path}]\n${res.content}`
+        };
+      }
+    }),
+
+    createTool({
       id: 'ask_user_questions',
       description:
-        'Open an interactive Question Modal in the mobile app to collect missing inputs (choice presets, numbers, text fields) before executing a multi-step action like Meta Ads, Lead Discovery, or Invoice drafting.',
+        'Open an interactive Question Modal in the mobile app to collect missing inputs (single choice, multi-select audience segments, date/schedule, image/video media upload, numbers, or text fields) before executing multi-step actions.',
       inputSchema: z.object({
         workflowKey: z.string().trim().min(2).max(60),
         title: z.string().trim().min(2).max(80),
@@ -886,10 +902,12 @@ function buildCoreTools(
             z.object({
               id: z.string().trim().min(1).max(40),
               label: z.string().trim().min(2).max(80),
-              type: z.enum(['choice', 'text', 'number']),
+              type: z.enum(['choice', 'multi_choice', 'text', 'number', 'date', 'media']),
               required: z.boolean().optional(),
               placeholder: z.string().trim().max(120).optional(),
-              defaultValue: z.string().trim().max(200).optional(),
+              helperText: z.string().trim().max(160).optional(),
+              accept: z.enum(['image', 'video', 'any']).optional(),
+              defaultValue: z.string().trim().max(240).optional(),
               allowCustom: z.boolean().optional(),
               options: z
                 .array(
@@ -902,7 +920,7 @@ function buildCoreTools(
             })
           )
           .min(1)
-          .max(6)
+          .max(10)
       }),
       execute: async (input) => {
         return {
@@ -1070,9 +1088,348 @@ function buildCoreTools(
     }),
 
     createTool({
-      id: 'create_automation_rule_draft',
+      id: 'search_apps',
       description:
-        'Create a 24/7 Trigger -> Action automation workflow rule between any connected trigger (webhook/polling) and action app for tenant approval.',
+        'Search all 777+ compiled integrations by keyword, category, or connection status (e.g. "google sheets", "gmail", "whatsapp", "shopify", "zoho", "razorpay", "schedule", "meta ads").',
+      inputSchema: z.object({
+        query: z.string().trim().max(120).optional(),
+        category: z.string().trim().max(60).optional(),
+        connectedOnly: z.boolean().optional()
+      }),
+      execute: async (input) => {
+        const q = String(input['query'] ?? '').trim().toLowerCase();
+        const catFilter = String(input['category'] ?? '').trim().toLowerCase();
+        const connectedOnly = Boolean(input['connectedOnly']);
+        const tokens = q.split(/[^a-z0-9]+/).filter((t) => t.length >= 2);
+
+        const scored = catalog
+          .filter((item) => {
+            if (connectedOnly && !item.connected) {
+              return false;
+            }
+            if (catFilter && !item.category.toLowerCase().includes(catFilter)) {
+              return false;
+            }
+            return true;
+          })
+          .map((item) => {
+            if (tokens.length === 0) {
+              return { item, score: item.connected ? 20 : 1 };
+            }
+            const keyLower = item.appKey.toLowerCase();
+            const keyNorm = keyLower.replace(/[_-]+/g, ' ');
+            const nameLower = item.displayName.toLowerCase();
+            const descLower = (item.description ?? '').toLowerCase();
+            let score = 0;
+            for (const tok of tokens) {
+              if (keyLower === tok || keyNorm === tok || nameLower === tok) {
+                score += 60;
+              } else if (keyNorm.includes(tok) || nameLower.includes(tok)) {
+                score += 30;
+              } else if (descLower.includes(tok)) {
+                score += 10;
+              }
+            }
+            if (score > 0 && item.connected) {
+              score += 12;
+            }
+            return { item, score };
+          })
+          .filter((s) => s.score > 0)
+          .sort((a, b) => b.score - a.score)
+          .slice(0, 15);
+
+        return {
+          summary: JSON.stringify(
+            scored.map(({ item }) => ({
+              appKey: item.appKey,
+              displayName: item.displayName,
+              category: item.category,
+              authType: item.authType,
+              connected: item.connected,
+              actionCount: item.actions.length,
+              triggerCount: item.triggers.length,
+              description: (item.description ?? '').slice(0, 140)
+            }))
+          )
+        };
+      }
+    }),
+
+    createTool({
+      id: 'get_app_actions',
+      description:
+        'Load the real actions, triggers, and full parameter schemas (types, required flags, dropdown options, file inputs) for ANY appKey across all 777+ compiled integrations before collecting inputs or executing.',
+      inputSchema: z.object({
+        appKey: z.string().trim().min(2).max(80),
+        filter: z
+          .string()
+          .trim()
+          .max(80)
+          .optional()
+          .describe('Optional keyword to filter actions/triggers on large pieces (e.g. "row", "send", "campaign", "order")')
+      }),
+      execute: async (input) => {
+        const rawKey = String(input['appKey']).trim();
+        const filterQ = String(input['filter'] ?? '').trim().toLowerCase();
+        const filterTokens = filterQ.split(/[^a-z0-9]+/).filter((t) => t.length >= 2);
+        const compiled = getCompiledPieceMeta(rawKey);
+        const curated = getEnginePiece(rawKey) ?? getEnginePiece(rawKey.toLowerCase().replace(/-/g, '_'));
+        const catalogEntry = catalog.find(
+          (c) =>
+            c.appKey.toLowerCase() === rawKey.toLowerCase() ||
+            c.appKey.toLowerCase().replace(/-/g, '_') === rawKey.toLowerCase().replace(/-/g, '_')
+        );
+
+        if (compiled) {
+          const matchesFilter = (key: string, name: string, desc: string) => {
+            if (filterTokens.length === 0) {
+              return true;
+            }
+            const hay = `${key} ${name} ${desc}`.toLowerCase();
+            return filterTokens.some((t) => hay.includes(t));
+          };
+
+          const matchedActions = compiled.actions
+            .filter((a) => matchesFilter(a.key, a.name, a.description))
+            .slice(0, 18)
+            .map((a) => ({
+              key: a.key,
+              name: a.name,
+              description: a.description.slice(0, 160),
+              requireAuth: a.requireAuth,
+              props: summarizeCompiledProps(a.props)
+            }));
+
+          const matchedTriggers = compiled.triggers
+            .filter((t) => matchesFilter(t.key, t.name, t.description))
+            .slice(0, 12)
+            .map((t) => ({
+              key: t.key,
+              name: t.name,
+              type: t.type,
+              description: t.description.slice(0, 160),
+              props: summarizeCompiledProps(t.props)
+            }));
+
+          return {
+            summary: JSON.stringify({
+              appKey: compiled.appKey,
+              displayName: compiled.displayName,
+              authType: compiled.auth.authType,
+              connected: Boolean(catalogEntry?.connected),
+              totalActions: compiled.actions.length,
+              totalTriggers: compiled.triggers.length,
+              actions: matchedActions,
+              triggers: matchedTriggers
+            })
+          };
+        }
+
+        if (curated) {
+          const actions = curated.actions.map((a) => {
+            const props: Record<string, unknown> = {};
+            for (const [k, field] of Object.entries(a.inputSchema.shape)) {
+              props[k] = describeZodFieldSchema(field as z.ZodTypeAny);
+            }
+            return {
+              key: a.key,
+              name: a.name,
+              description: a.description,
+              requiresApproval: Boolean(a.requiresApproval),
+              props
+            };
+          });
+          return {
+            summary: JSON.stringify({
+              appKey: curated.appKey,
+              displayName: curated.displayName,
+              authType: curated.authType,
+              connected: Boolean(catalogEntry?.connected),
+              totalActions: actions.length,
+              totalTriggers: 0,
+              actions,
+              triggers: []
+            })
+          };
+        }
+
+        return {
+          summary: `No app found matching "${rawKey}". Call search_apps first to discover valid appKeys.`
+        };
+      }
+    }),
+
+    createTool({
+      id: 'resolve_action_options',
+      description:
+        'Live-fetch dynamic dropdown choices for a PropertyType.DROPDOWN field (e.g. Google Sheets spreadsheet_id/sheet_id, Slack channel, Facebook Page, Shopify store, Notion database) using the tenant connected auth.',
+      inputSchema: z.object({
+        appKey: z.string().trim().min(2).max(80),
+        actionOrTriggerKey: z.string().trim().min(1).max(80),
+        propKey: z.string().trim().min(1).max(80),
+        currentInputs: z.record(z.unknown()).optional()
+      }),
+      execute: async (input, ctx) => {
+        const res = await universalIntegrations.resolvePropOptions(
+          ctx.tenantId,
+          String(input['appKey']),
+          String(input['actionOrTriggerKey']),
+          String(input['propKey']),
+          input['currentInputs'] && typeof input['currentInputs'] === 'object'
+            ? (input['currentInputs'] as Record<string, unknown>)
+            : undefined
+        );
+        return {
+          summary: JSON.stringify(res)
+        };
+      }
+    }),
+
+    createTool({
+      id: 'execute_app_action',
+      description:
+        'Universal executor for ALL 777+ connected apps and their 14,402 real actions. Runs read-only actions immediately, and creates a universal Action Preview & Approval card for mutating/ad-spend actions unless launchMode="direct" was explicitly requested by the user.',
+      inputSchema: z.object({
+        appKey: z.string().trim().min(2).max(80),
+        actionKey: z.string().trim().min(1).max(120),
+        inputs: z.record(z.unknown()).default({}),
+        summaryTitle: z.string().trim().max(120).optional(),
+        launchMode: z.enum(['preview', 'direct']).default('preview')
+      }),
+      execute: async (input, ctx) => {
+        const rawAppKey = String(input['appKey']).trim();
+        const actionKey = String(input['actionKey']).trim();
+        const inputs =
+          input['inputs'] && typeof input['inputs'] === 'object'
+            ? (input['inputs'] as Record<string, unknown>)
+            : {};
+        const launchMode = input['launchMode'] === 'direct' ? 'direct' : 'preview';
+
+        const resolved = universalIntegrations.resolvePiece(rawAppKey);
+        if (!resolved) {
+          return {
+            summary: `Unknown app "${rawAppKey}". Call search_apps to locate the correct appKey.`
+          };
+        }
+
+        const compiledMeta = getCompiledPieceMeta(resolved.appKey);
+        const compiledActionMeta = compiledMeta?.actions.find((a) => a.key === actionKey);
+        const curatedPiece = resolved.kind === 'curated' ? resolved.piece : getEnginePiece(resolved.appKey);
+        const curatedAction = curatedPiece?.actions.find((a) => a.key === actionKey);
+
+        const displayName = compiledMeta?.displayName ?? curatedPiece?.displayName ?? resolved.appKey;
+        const logoUrl = compiledMeta?.logoUrl ?? null;
+        const actionName =
+          compiledActionMeta?.name ?? curatedAction?.name ?? actionKey.replace(/[_-]+/g, ' ');
+        const authRequired =
+          compiledActionMeta?.requireAuth ??
+          (compiledMeta ? compiledMeta.auth.authType !== 'NONE' : Boolean(curatedPiece?.authType));
+
+        const catalogEntry = catalog.find(
+          (c) =>
+            c.appKey.toLowerCase() === resolved.appKey.toLowerCase() ||
+            c.appKey.toLowerCase().replace(/-/g, '_') ===
+              resolved.appKey.toLowerCase().replace(/-/g, '_')
+        );
+
+        if (authRequired && !catalogEntry?.connected) {
+          return {
+            summary: `${displayName} is not connected yet. Returning Connect App card.`,
+            terminateLoop: true,
+            uiWidget: {
+              type: 'CONNECT_APP',
+              data: {
+                appKey: catalogEntry?.appKey ?? resolved.appKey,
+                displayName,
+                description:
+                  catalogEntry?.description ?? compiledMeta?.description ?? `${displayName} integration`,
+                category: catalogEntry?.category,
+                authType: catalogEntry?.authType ?? compiledMeta?.auth.authType ?? 'OAUTH2',
+                hasPlatformCredentials: Boolean(catalogEntry?.hasPlatformCredentials),
+                requestedGoal: `${displayName} · ${actionName}`,
+                searchQuery: displayName,
+                connectEndpoint: `/api/v1/integrations/${catalogEntry?.appKey ?? resolved.appKey}/connect`
+              }
+            }
+          };
+        }
+
+        const isReadOnly = /^(get|list|find|search|fetch|read|lookup)[_-]?/i.test(actionKey);
+
+        if (!isReadOnly && launchMode !== 'direct') {
+          const pendingActionId = await savePendingAction({
+            tenantId: ctx.tenantId,
+            profileId: ctx.profileId,
+            appKey: resolved.appKey,
+            actionKey,
+            previewType: 'ACTION_PREVIEW',
+            payload: inputs
+          });
+
+          return {
+            summary: `Prepared ${actionName} on ${displayName} for user review. Awaiting 1-tap Approve & Execute.`,
+            requiresApproval: true,
+            terminateLoop: true,
+            uiWidget: {
+              type: 'ACTION_PREVIEW',
+              data: {
+                pendingActionId,
+                executed: false,
+                appKey: resolved.appKey,
+                displayName,
+                logoUrl,
+                actionKey,
+                actionName,
+                summaryTitle: typeof input['summaryTitle'] === 'string' ? input['summaryTitle'] : undefined,
+                inputs,
+                result: null
+              }
+            }
+          };
+        }
+
+        const execResult = await universalIntegrations.executeAction(
+          ctx.tenantId,
+          resolved.appKey,
+          actionKey,
+          inputs
+        );
+
+        if (isReadOnly) {
+          return {
+            summary: JSON.stringify(execResult).slice(0, 1800),
+            data: execResult
+          };
+        }
+
+        return {
+          summary: `Executed ${actionName} on ${displayName}: ${JSON.stringify(execResult).slice(0, 500)}`,
+          requiresApproval: false,
+          terminateLoop: true,
+          uiWidget: {
+            type: 'ACTION_PREVIEW',
+            data: {
+              pendingActionId: null,
+              executed: true,
+              appKey: resolved.appKey,
+              displayName,
+              logoUrl,
+              actionKey,
+              actionName,
+              summaryTitle: typeof input['summaryTitle'] === 'string' ? input['summaryTitle'] : undefined,
+              inputs,
+              result: execResult
+            }
+          }
+        };
+      }
+    }),
+
+    createTool({
+      id: 'create_automation_rule',
+      description:
+        'Create a 24/7 Trigger -> Action automation rule across ANY of the 1,662 triggers (including schedule, webhooks, polling triggers) and 14,402 actions. Defaults to Action Preview unless launchMode="direct" is requested.',
       requiresApproval: true,
       inputSchema: z.object({
         name: z.string().trim().min(3).max(120),
@@ -1081,231 +1438,79 @@ function buildCoreTools(
         triggerConfig: z.record(z.unknown()).optional(),
         actionAppKey: z.string().trim().min(2).max(60),
         actionKey: z.string().trim().min(2).max(80),
-        actionConfig: z.record(z.unknown()).optional()
+        actionConfig: z.record(z.unknown()).optional(),
+        launchMode: z.enum(['preview', 'direct']).default('preview')
       }),
       execute: async (input, ctx) => {
+        const rulePayload = {
+          name: String(input['name']),
+          triggerAppKey: String(input['triggerAppKey']),
+          triggerKey: String(input['triggerKey']),
+          triggerConfig:
+            input['triggerConfig'] && typeof input['triggerConfig'] === 'object'
+              ? (input['triggerConfig'] as Record<string, unknown>)
+              : {},
+          actionAppKey: String(input['actionAppKey']),
+          actionKey: String(input['actionKey']),
+          actionConfig:
+            input['actionConfig'] && typeof input['actionConfig'] === 'object'
+              ? (input['actionConfig'] as Record<string, unknown>)
+              : {}
+        };
+
+        if (input['launchMode'] === 'direct') {
+          const created = await automationEngine.createRule(ctx.tenantId, rulePayload);
+          return {
+            summary: `Activated 24/7 automation "${rulePayload.name}" (${rulePayload.triggerAppKey}.${rulePayload.triggerKey} -> ${rulePayload.actionAppKey}.${rulePayload.actionKey}).`,
+            requiresApproval: false,
+            terminateLoop: true,
+            uiWidget: {
+              type: 'ACTION_PREVIEW',
+              data: {
+                pendingActionId: null,
+                executed: true,
+                appKey: 'jeenu_automation',
+                displayName: '24/7 Automation',
+                actionKey: 'create_rule',
+                actionName: rulePayload.name,
+                summaryTitle: `When ${rulePayload.triggerAppKey}.${rulePayload.triggerKey} triggers -> run ${rulePayload.actionAppKey}.${rulePayload.actionKey}`,
+                inputs: rulePayload,
+                result: created
+              }
+            }
+          };
+        }
+
         const pendingActionId = await savePendingAction({
           tenantId: ctx.tenantId,
           profileId: ctx.profileId,
           appKey: 'jeenu_automation',
           actionKey: 'create_rule',
-          previewType: 'SOCIAL_POST_PREVIEW',
-          payload: input
+          previewType: 'ACTION_PREVIEW',
+          payload: rulePayload
         });
         return {
-          summary: `Prepared 24/7 automation "${String(input['name'])}" (${String(input['triggerAppKey'])}.${String(input['triggerKey'])} -> ${String(input['actionAppKey'])}.${String(input['actionKey'])}). Awaiting user approval.`,
+          summary: `Prepared 24/7 automation "${rulePayload.name}" (${rulePayload.triggerAppKey}.${rulePayload.triggerKey} -> ${rulePayload.actionAppKey}.${rulePayload.actionKey}). Awaiting user approval.`,
           requiresApproval: true,
           terminateLoop: true,
           uiWidget: {
-            type: 'SOCIAL_POST_PREVIEW',
+            type: 'ACTION_PREVIEW',
             data: {
               pendingActionId,
+              executed: false,
               appKey: 'jeenu_automation',
-              displayName: 'Automation Rule',
+              displayName: '24/7 Automation',
               actionKey: 'create_rule',
-              actionName: String(input['name']),
-              payload: {
-                caption: `When ${String(input['triggerAppKey'])} triggers "${String(input['triggerKey'])}", automatically run "${String(input['actionKey'])}" on ${String(input['actionAppKey'])}.`
-              }
+              actionName: rulePayload.name,
+              summaryTitle: `When ${rulePayload.triggerAppKey}.${rulePayload.triggerKey} triggers -> run ${rulePayload.actionAppKey}.${rulePayload.actionKey}`,
+              inputs: rulePayload,
+              result: null
             }
           }
         };
       }
     })
   ];
-
-  const queryLower = userMessage.toLowerCase();
-  let injectedDynamicCount = 0;
-
-  for (const appEntry of catalog) {
-    if (!appEntry.connected || !appEntry.skillEnabled) {
-      continue;
-    }
-    const piece = getEnginePiece(appEntry.appKey);
-    if (piece) {
-      for (const action of piece.actions) {
-        const toolId = `${piece.appKey}__${action.key}`;
-        tools.push(
-          createTool({
-            id: toolId,
-            description: `[Connected App: ${piece.displayName}] ${action.description}`,
-            requiresApproval: Boolean(action.requiresApproval),
-            inputSchema: action.inputSchema,
-            execute: async (input, ctx) => {
-              if (action.requiresApproval) {
-                if (piece.appKey === 'meta_ads' && action.key === 'create_campaign') {
-                  const draftResult = await metaAdsService.createMetaAdCampaign(ctx.tenantId, {
-                    campaignName:
-                      typeof input['campaignName'] === 'string' ? input['campaignName'] : undefined,
-                    objective: input['objective'] as
-                      | 'OUTCOME_TRAFFIC'
-                      | 'OUTCOME_ENGAGEMENT'
-                      | 'OUTCOME_LEADS'
-                      | 'OUTCOME_AWARENESS'
-                      | undefined,
-                    dailyBudgetInr:
-                      typeof input['dailyBudgetInr'] === 'number'
-                        ? input['dailyBudgetInr']
-                        : undefined,
-                    city: typeof input['city'] === 'string' ? input['city'] : undefined,
-                    targetAudience:
-                      typeof input['targetAudience'] === 'string'
-                        ? input['targetAudience']
-                        : undefined,
-                    headline: typeof input['headline'] === 'string' ? input['headline'] : undefined,
-                    primaryText:
-                      typeof input['primaryText'] === 'string' ? input['primaryText'] : undefined,
-                    activateImmediately: false
-                  });
-
-                  const pendingActionId =
-                    draftResult.campaignId
-                      ? await savePendingAction({
-                          tenantId: ctx.tenantId,
-                          profileId: ctx.profileId,
-                          appKey: piece.appKey,
-                          actionKey: 'toggle_campaign_status',
-                          previewType: 'META_AD_PREVIEW',
-                          payload: {
-                            campaignId: draftResult.campaignId,
-                            status: 'ACTIVE'
-                          }
-                        })
-                      : null;
-
-                  return {
-                    summary:
-                      draftResult.mode === 'CREATED'
-                        ? `Created paused Meta Ad draft "${draftResult.draft.campaignName}" (₹${draftResult.draft.dailyBudgetInr}/day in ${draftResult.draft.city}). Awaiting 1-tap Launch Live approval.`
-                        : draftResult.note ?? 'Meta Ad preview prepared.',
-                    requiresApproval: true,
-                    terminateLoop: true,
-                    uiWidget: {
-                      type: 'META_AD_CAMPAIGN',
-                      data: {
-                        result: draftResult,
-                        pendingActionId,
-                        previewType: 'META_AD_PREVIEW'
-                      }
-                    }
-                  };
-                }
-
-                const pendingActionId = await savePendingAction({
-                  tenantId: ctx.tenantId,
-                  profileId: ctx.profileId,
-                  appKey: piece.appKey,
-                  actionKey: action.key,
-                  previewType: action.previewType ?? 'SOCIAL_POST_PREVIEW',
-                  payload: input
-                });
-
-                return {
-                  summary: `Prepared ${action.name} on ${piece.displayName}. Awaiting user approval.`,
-                  requiresApproval: true,
-                  terminateLoop: true,
-                  uiWidget: {
-                    type: action.previewType ?? 'SOCIAL_POST_PREVIEW',
-                    data: {
-                      pendingActionId,
-                      appKey: piece.appKey,
-                      displayName: piece.displayName,
-                      actionKey: action.key,
-                      actionName: action.name,
-                      payload: input
-                    }
-                  }
-                };
-              }
-
-              const result = await universalIntegrations.executeAction(
-                ctx.tenantId,
-                piece.appKey,
-                action.key,
-                input
-              );
-              return {
-                summary: JSON.stringify(result).slice(0, 1500),
-                data: result
-              };
-            }
-          })
-        );
-      }
-      continue;
-    }
-
-    const compiledMeta = getCompiledPieceMeta(appEntry.appKey);
-    if (!compiledMeta) {
-      continue;
-    }
-
-    const scoredActions = compiledMeta.actions
-      .map((action) => {
-        const text = `${compiledMeta.appKey} ${action.key} ${action.name} ${action.description}`.toLowerCase();
-        const words = queryLower.split(/[^a-z0-9]+/).filter((w) => w.length >= 3);
-        const hits = words.reduce((acc, w) => (text.includes(w) ? acc + 1 : acc), 0);
-        return { action, hits };
-      })
-      .sort((a, b) => b.hits - a.hits);
-
-    for (const { action } of scoredActions) {
-      if (injectedDynamicCount >= 28) {
-        break;
-      }
-      injectedDynamicCount += 1;
-      const safeKey = `${compiledMeta.appKey}__${action.key}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
-      const isMutating = !/^(get|list|find|search|fetch|read)_/i.test(action.key);
-      tools.push(
-        createTool({
-          id: safeKey,
-          description: `[Connected App: ${compiledMeta.displayName}] ${action.name}: ${action.description}`.slice(0, 260),
-          requiresApproval: isMutating,
-          inputSchema: buildZodObjectFromCompiledProps(action.props),
-          execute: async (input, ctx) => {
-            if (isMutating) {
-              const pendingActionId = await savePendingAction({
-                tenantId: ctx.tenantId,
-                profileId: ctx.profileId,
-                appKey: compiledMeta.appKey,
-                actionKey: action.key,
-                previewType: 'SOCIAL_POST_PREVIEW',
-                payload: input
-              });
-              return {
-                summary: `Prepared ${action.name} on ${compiledMeta.displayName}. Awaiting user approval.`,
-                requiresApproval: true,
-                terminateLoop: true,
-                uiWidget: {
-                  type: 'SOCIAL_POST_PREVIEW',
-                  data: {
-                    pendingActionId,
-                    appKey: compiledMeta.appKey,
-                    displayName: compiledMeta.displayName,
-                    actionKey: action.key,
-                    actionName: action.name,
-                    payload: {
-                      caption: JSON.stringify(input).slice(0, 240)
-                    }
-                  }
-                }
-              };
-            }
-            const result = await universalIntegrations.executeAction(
-              ctx.tenantId,
-              compiledMeta.appKey,
-              action.key,
-              input
-            );
-            return {
-              summary: JSON.stringify(result).slice(0, 1500),
-              data: result
-            };
-          }
-        })
-      );
-    }
-  }
 
   for (const mcpTool of mcpTools.slice(0, 15)) {
     const safeId = `mcp_${mcpTool.serverId.slice(0, 8)}_${mcpTool.toolName}`
@@ -1347,7 +1552,7 @@ export class AgentOrchestrator {
       universalIntegrations.listTenantCatalog(input.tenantId),
       mcpManager.listTenantMcpTools(input.tenantId).catch(() => [])
     ]);
-    const skillMeta = getSkillMetadataCatalog();
+    const businessSkillsCatalog = getBusinessSkillCatalog();
     const activeSkills = selectRelevantSkills({
       industry: context.tenant.businessCategory,
       businessDetails: context.tenant.businessDetails,
@@ -1364,148 +1569,6 @@ export class AgentOrchestrator {
       city: context.tenant.city,
       preferredLanguage: context.preferredLanguage
     };
-
-    const trimmedGreeting = message.trim().toLowerCase();
-    const isSimpleGreetingOrMenu =
-      /^(hi+|hello+|hey+|hlo+|vanakkam|vannakkam|namaste|namaskaram|good\s*(morning|afternoon|evening)|help|menu|start|options|what\s+can\s+you\s+do|enna\s+pannalam\??)[!.?\s]*$/i.test(
-        trimmedGreeting
-      );
-
-    if (isSimpleGreetingOrMenu) {
-      const connectedApps = catalog.filter((c) => c.connected).map((c) => c.appKey);
-      const menu = await generateDynamicTaskMenu({
-        tenantId: input.tenantId,
-        businessName: context.tenant.businessName,
-        industry: context.tenant.businessCategory,
-        businessDetails: context.tenant.businessDetails,
-        city: context.tenant.city,
-        preferredLanguage: context.preferredLanguage,
-        userGreeting: message,
-        connectedApps
-      });
-
-      return {
-        intent: 'GENERAL_CHAT',
-        replyText: menu.greeting,
-        uiWidget: {
-          type: 'TASK_MENU',
-          data: {
-            tasks: menu.tasks,
-            footerHint: "Or type `dashboard` to pull today's numbers."
-          }
-        }
-      };
-    }
-
-    const phoneRegexMatch = /(?:\+?91[\s-]?)?([6-9]\d{4}[\s-]?\d{5})/.exec(message);
-    if (
-      phoneRegexMatch &&
-      !/\b(bill|invoice|gst|bag|kg|pcs|due|overdue|payment|upi)\b/i.test(message)
-    ) {
-      const normalized = normalizeIndianPhoneE164(phoneRegexMatch[0]);
-      if (normalized) {
-        const captured = await leadService.captureLead(input.tenantId, {
-          phone: normalized,
-          source: 'CHAT'
-        });
-        return {
-          intent: 'CAPTURE_LEAD',
-          replyText: captured.outreachQueued
-            ? `Saved ${captured.lead.contactName} (${captured.lead.contactPhone}). Jeenu will send a warm WhatsApp intro shortly.`
-            : `Saved ${captured.lead.contactName} (${captured.lead.contactPhone}) to Leads.`,
-          uiWidget: {
-            type: 'HOT_LEADS',
-            data: {
-              leads: [captured.lead],
-              filterLabel: 'Captured Lead'
-            }
-          }
-        };
-      }
-    }
-
-    const isSubmittedAnswers = message.startsWith('[Submitted Answers');
-    const isMetaAdRequest =
-      !isSubmittedAnswers &&
-      /\b(meta\s*ads?|facebook\s*ads?|fb\s*ads?|instagram\s*ads?|run\s+an?\s+ad|create\s+an?\s+ad)\b/i.test(
-        message
-      ) &&
-      !/\b(list|show|view|status|pause)\s+(all\s+)?(meta\s*)?(ads?|campaigns?)\b/i.test(message);
-
-    if (isMetaAdRequest) {
-      const metaEntry = catalog.find((c) => c.appKey === 'meta_ads');
-      if (metaEntry && !metaEntry.connected) {
-        return {
-          intent: 'CONNECT_APP',
-          replyText: `First connect your Meta Ads account below. Right after connecting, I'll ask for your ad goal, daily budget, and offer to build your campaign for ${context.tenant.businessName}.`,
-          uiWidget: {
-            type: 'CONNECT_APP',
-            data: {
-              appKey: metaEntry.appKey,
-              displayName: metaEntry.displayName,
-              description: metaEntry.description,
-              authType: metaEntry.authType,
-              hasPlatformCredentials: metaEntry.hasPlatformCredentials,
-              requestedGoal: message,
-              connectEndpoint: `/api/v1/integrations/${metaEntry.appKey}/connect`
-            }
-          }
-        };
-      }
-
-      const hasExplicitBudget =
-        /(?:₹|rs\.?|inr|budget)\s*\d{2,6}|\b\d{3,6}\s*(?:\/\s*day|per\s*day|daily)\b/i.test(
-          message
-        );
-      if (metaEntry?.connected && !hasExplicitBudget) {
-        return {
-          intent: 'ASK_QUESTIONS',
-          replyText: `Let's set up your Meta Ad for ${context.tenant.businessName}. Please answer these quick questions to prepare your live preview:`,
-          uiWidget: buildMetaAdSetupQuestionsWidget(
-            context.tenant.businessName,
-            context.tenant.businessCategory,
-            context.tenant.city
-          )
-        };
-      }
-    }
-
-    if (message.startsWith('[Submitted Answers · meta_ads_create]')) {
-      const parsed = parseSubmittedMetaAdAnswers(message);
-      const draftResult = await metaAdsService.createMetaAdCampaign(context.tenant.id, {
-        ...parsed,
-        activateImmediately: false
-      });
-      const pendingActionId = draftResult.campaignId
-        ? await savePendingAction({
-            tenantId: context.tenant.id,
-            profileId: input.profileId,
-            appKey: 'meta_ads',
-            actionKey: 'toggle_campaign_status',
-            previewType: 'META_AD_PREVIEW',
-            payload: {
-              campaignId: draftResult.campaignId,
-              status: 'ACTIVE'
-            }
-          })
-        : null;
-
-      return {
-        intent: 'CREATE_META_AD',
-        replyText:
-          draftResult.mode === 'CREATED'
-            ? `Prepared your paused Meta Ad draft "${draftResult.draft.campaignName}" (₹${draftResult.draft.dailyBudgetInr}/day in ${draftResult.draft.city}). Tap Launch Live below to activate it.`
-            : draftResult.note ?? 'Meta Ad preview prepared below.',
-        uiWidget: {
-          type: 'META_AD_CAMPAIGN',
-          data: {
-            result: draftResult,
-            pendingActionId,
-            previewType: 'META_AD_PREVIEW'
-          }
-        }
-      };
-    }
 
     const tools = buildCoreTools(context, catalog, activeSkills, mcpTools, message);
     const toolMap = new Map(tools.map((t) => [t.id, t]));
@@ -1542,12 +1605,22 @@ export class AgentOrchestrator {
     ].join('\n');
 
     const skillHubSummary = [
-      `Total skills indexed: ${skillMeta.length}.`,
-      ...activeSkills.map((s) => `- ${s.name} (${s.category}): ${s.description}`)
+      `Available Marketing & Business Skills (<available_skills>, Phase 1 catalog of ${businessSkillsCatalog.length} curated skills):`,
+      ...businessSkillsCatalog.map(
+        (s) =>
+          `- ${s.key} (${s.category}): ${s.description}${
+            s.resources.length > 0 ? ` [resources: ${s.resources.join(', ')}]` : ''
+          }`
+      )
     ].join('\n');
 
     const injectedPlaybooks = activeSkills
-      .map((s) => `### Playbook: ${s.name}\n${s.content.slice(0, 1600)}`)
+      .map(
+        (s) =>
+          `### Matched Skill Preview: ${s.name} (key: ${s.key}${
+            s.resources.length > 0 ? `, resources: ${s.resources.join(', ')}` : ''
+          })\n${s.content.slice(0, 2600)}`
+      )
       .join('\n\n');
 
     const languageDirective =
@@ -1566,24 +1639,33 @@ export class AgentOrchestrator {
         : '';
 
     const systemPrompt = [
-      `You are Jeenu, an autonomous, action-executing AI Business Agent for "${context.tenant.businessName}" (Industry: ${context.tenant.businessCategory}, City: ${context.tenant.city ?? 'India'}, Language Preference: ${describeLanguageInstruction(context.preferredLanguage)}).`,
-      context.tenant.businessDetails ? `Business profile: ${context.tenant.businessDetails}` : '',
+      `You are Jeenu, an autonomous OpenClaw-style action-executing AI Business Operator for "${context.tenant.businessName}".`,
       '',
-      'IMPORTANT AGENT RULES:',
-      '- You ARE an autonomous execution agent, NOT a passive chatbot. Always use your tools when the user asks you to perform a business task or asks for growth ideas.',
-      '- Clarifying questions rule: If key inputs are missing for any action (Meta Ads, Lead Discovery, Billing/Invoice, WhatsApp Outreach, AI Calls, or Connected App automation), call `ask_user_questions` so the mobile app opens an interactive Question Modal instead of asking bulleted questions in plain chat text.',
+      'TENANT PRODUCT-MARKETING CONTEXT (use this instead of looking for local files like .claude/product-marketing-context.md):',
+      `- Business Name: ${context.tenant.businessName}`,
+      `- Industry / Category: ${context.tenant.businessCategory}`,
+      `- City / Region: ${context.tenant.city ?? 'India'}${context.tenant.state ? `, ${context.tenant.state}` : ''}`,
+      `- Currency: ${context.tenant.currencyCode ?? 'INR'}`,
+      `- Language Preference: ${describeLanguageInstruction(context.preferredLanguage)}`,
+      context.tenant.businessDetails ? `- Business Profile: ${context.tenant.businessDetails}` : '',
+      '',
+      'UNIVERSAL OPENCLAW / CLAUDE CODE EXECUTION RULES (777+ APPS, 14,402 ACTIONS, 1,662 TRIGGERS, 822 SKILLS, MCP):',
+      '- You ARE a 100% autonomous action-executing operator with ZERO hardcoded app workflows.',
+      '- SKILL PLAYBOOKS FIRST: For Marketing, Ads, Creative, Social Content, Copywriting, Pricing, Outreach, or Growth queries, call `load_skill` (and `read_skill_resource` for relevant docs like `paid-ads/references/meta-ads-indian-smb.md`) BEFORE asking questions or acting.',
+      '- UNIVERSAL 777+ APP SCHEMA DISCOVERY: Never guess app keys, action keys, or input fields. Always discover apps via `search_apps`, inspect exact schemas (`actions`, `triggers`, `props`, `required`) via `get_app_actions(appKey)`, and resolve live dynamic dropdowns via `resolve_action_options` when an app has `DROPDOWN` inputs (like spreadsheet IDs, Slack channels, pages, labels).',
+      '- INTEGRATIONS CHECK: If the required external app is NOT CONNECTED, call `discover_app_integration` FIRST (pass `searchQuery` when multiple providers exist like "payment gateway" or "calling agent", or exact `appKey`).',
+      '- DYNAMIC QUESTION FORMS (`ask_user_questions`): Collect ONLY missing required inputs (never re-ask details already given in context or chat history) using appropriate field types (`choice`, `multi_choice`, `date`, `media` [image/video/file -> returns fileId + url], `number`, `text`). For multi-stage playbooks (like Campaign + Audience -> Media + CTA + Schedule), continue smoothly when `[Submitted Answers · ...]` arrives.',
+      '- SINGLE UNIVERSAL EXECUTOR (`execute_app_action` / `create_automation_rule`): Pass exact `appKey`, `actionKey`, and `inputs` matching `get_app_actions` schema. Default `launchMode="preview"` so mutating actions render an Action Preview Card for user approval; set `launchMode="direct"` ONLY when the user explicitly asked for direct/immediate execution. For scheduled/recurring requests ("every Monday", "daily at 9am"), inspect `schedule` triggers + target app action and call `create_automation_rule` (or `ask_user_questions` if message/inputs are missing).',
+      '- If user simply greets ("hi", "hello", "vanakkam", "help", "menu"), offer concise helpful greeting or call `suggest_growth_action_ideas` if asking how to grow.',
       '- Formatting rule: NEVER output raw Markdown syntax such as **bold**, ### headings, or emoji bullet lists. Write clean plain sentences without asterisks.',
       languageDirective,
-      '- Whenever the user wants to set up or use an external capability or app that is NOT CONNECTED below (for example AI calling agent, voice agent, payment gateway, Meta Ads, email marketing, CRM, Google Sheets), ALWAYS call `discover_app_integration` FIRST BEFORE checking dues/data or calling `ask_user_questions`. If user named one specific app, pass `appKey`. If user asked for a capability/category with multiple provider options ("payment gateway", "AI calling agent", "email", "CRM"), ALWAYS pass `searchQuery` so Chat shows all matching filtered options for the user to choose and connect.',
-      '- If the user asks what they can do to grow or automate this business, call `suggest_growth_action_ideas` to deliver ideas tailored strictly to this business profile.',
-      '- Never fabricate numbers, invoices, or campaign IDs outside tool outputs.',
+      '- Never fabricate numbers, IDs, spreadsheets, or campaign results outside tool outputs.',
       '',
       tenantSkillsSummary,
       '',
       'Tenant App Integrations Status:',
       connectedSummary,
       '',
-      'Available Marketing & Business Skills Hub:',
       skillHubSummary,
       '',
       injectedPlaybooks
@@ -1738,43 +1820,6 @@ export class AgentOrchestrator {
       logger.warn({ err, tenantId: input.tenantId }, 'Orchestrator loop fell back cleanly');
     }
 
-    if (!hasPrimaryWidget) {
-      if (/\b(meta\s*ads?|facebook\s*ads?|fb\s*ads?|instagram\s*ads?)\b/i.test(message)) {
-        const metaEntry = catalog.find((c) => c.appKey === 'meta_ads');
-        if (metaEntry && !metaEntry.connected) {
-          const connectTool = toolMap.get('discover_app_integration');
-          if (connectTool) {
-            const res = await connectTool.execute({ appKey: 'meta_ads', requestedGoal: message }, toolContext);
-            capturedWidget = res.uiWidget ?? null;
-            finalText =
-              finalText ||
-              `Connect your Meta Ads account below and I will create and launch your campaign right away.`;
-            lastExecutedTool = 'discover_app_integration';
-          }
-        } else if (metaEntry?.connected) {
-          const metaTool = toolMap.get('meta_ads__create_campaign');
-          if (metaTool) {
-            const res = await metaTool.execute({}, toolContext);
-            capturedWidget = res.uiWidget ?? null;
-            finalText = finalText || res.summary;
-            lastExecutedTool = 'meta_ads__create_campaign';
-          }
-        }
-      } else if (
-        /\b(enna\s*pannalam|ideas?|grow|promote|maligai|kirana|kadai|sales\s*increase)\b/i.test(
-          message
-        )
-      ) {
-        const ideasTool = toolMap.get('suggest_growth_action_ideas');
-        if (ideasTool) {
-          const res = await ideasTool.execute({ focusTopic: message }, toolContext);
-          capturedWidget = res.uiWidget ?? null;
-          finalText = finalText || res.summary;
-          lastExecutedTool = 'suggest_growth_action_ideas';
-        }
-      }
-    }
-
     const intentMap: Record<string, string> = {
       get_business_dashboard: 'SHOW_DASHBOARD',
       draft_gst_invoice: 'DRAFT_INVOICE',
@@ -1782,8 +1827,8 @@ export class AgentOrchestrator {
       discover_local_leads: 'DISCOVER_LEADS',
       capture_lead_phone: 'CAPTURE_LEAD',
       list_hot_leads: 'HOT_LEADS',
-      meta_ads__create_campaign: 'CREATE_META_AD',
-      meta_ads__list_campaigns: 'LIST_META_ADS',
+      execute_app_action: 'ACTION_EXECUTION',
+      create_automation_rule: 'AUTOMATION_RULE',
       suggest_growth_action_ideas: 'ACTION_IDEAS',
       discover_app_integration: 'CONNECT_APP',
       ask_user_questions: 'ASK_QUESTIONS',
