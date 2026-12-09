@@ -136,6 +136,75 @@ export async function buildApp(): Promise<FastifyInstance> {
     );
   });
 
+  const renderLegalPage = (title: string, bodyHtml: string): string => `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>${title} — Jeenora</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; max-width: 760px; margin: 40px auto; padding: 0 20px; line-height: 1.6; color: #0f172a; }
+    h1 { font-size: 1.75rem; margin-bottom: 0.5rem; }
+    h2 { font-size: 1.15rem; margin-top: 1.5rem; }
+    p, li { color: #334155; }
+    .meta { color: #64748b; font-size: 0.9rem; margin-bottom: 1.5rem; }
+  </style>
+</head>
+<body>
+  <h1>${title}</h1>
+  <p class="meta">Jeenora Business Automation · Contact: <a href="mailto:jeenoraofficial@gmail.com">jeenoraofficial@gmail.com</a></p>
+  ${bodyHtml}
+</body>
+</html>`;
+
+  app.get('/privacy-policy', async (_request, reply) => {
+    return reply
+      .code(200)
+      .type('text/html; charset=utf-8')
+      .send(
+        renderLegalPage(
+          'Privacy Policy',
+          `<p>Jeenora collects only the account profile, business workspace details, and explicitly authorized OAuth integration tokens needed to run user-approved business workflows.</p>
+<h2>1. Google & Third-Party API Data</h2>
+<p>When you connect Gmail, Google Sheets, Google Drive, Google Calendar, or Meta services, Jeenora accesses data strictly to execute actions and automations you trigger or approve. We do not sell user data or share Google user data with third-party advertisers.</p>
+<h2>2. Security & Retention</h2>
+<p>OAuth tokens are encrypted at rest. You may disconnect any integration or request account deletion at any time.</p>`
+        )
+      );
+  });
+
+  app.get('/terms-of-service', async (_request, reply) => {
+    return reply
+      .code(200)
+      .type('text/html; charset=utf-8')
+      .send(
+        renderLegalPage(
+          'Terms of Service',
+          `<p>By using Jeenora, you agree to connect only business accounts and integrations you are authorized to manage, and to review external actions before approval.</p>
+<h2>1. Acceptable Use</h2>
+<p>You are responsible for messages, campaigns, invoices, and automations executed on your connected accounts through Jeenora.</p>
+<h2>2. Service Availability</h2>
+<p>Jeenora integrates with third-party APIs (such as Google and Meta) subject to their respective terms and rate limits.</p>`
+        )
+      );
+  });
+
+  app.get('/data-deletion', async (_request, reply) => {
+    return reply
+      .code(200)
+      .type('text/html; charset=utf-8')
+      .send(
+        renderLegalPage(
+          'User Data Deletion Instructions',
+          `<p>To disconnect your account or delete all workspace data and OAuth tokens stored by Jeenora:</p>
+<ol>
+  <li>Open the Jeenora app -> <strong>Apps</strong> -> tap the connected app -> <strong>Disconnect</strong> to revoke and purge its stored tokens immediately.</li>
+  <li>To delete your entire account and workspace data, email <a href="mailto:jeenoraofficial@gmail.com">jeenoraofficial@gmail.com</a> from your registered email address with subject <strong>Data Deletion Request</strong>.</li>
+</ol>`
+        )
+      );
+  });
+
   await app.register(authRoutes, { prefix: '/api/v1/auth' });
   await app.register(profileRoutes, { prefix: '/api/v1/profiles' });
   await app.register(tenantRoutes, { prefix: '/api/v1/tenants' });
