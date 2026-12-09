@@ -397,16 +397,26 @@ export class JeenuRepository {
 
     const cutoff = this.getChatRetentionCutoff();
     return prisma.$transaction(async (tx) => {
-      let existingSession = params.sessionId
-        ? await tx.jeenuChatSession.findFirst({
-            where: {
-              id: params.sessionId,
-              tenantId: params.tenantId,
-              profileId: params.profileId,
-              updatedAt: { gte: cutoff }
-            }
-          })
-        : null;
+      let existingSession = await tx.jeenuChatSession.findFirst({
+        where: {
+          ...(params.sessionId ? { id: params.sessionId } : {}),
+          tenantId: params.tenantId,
+          profileId: params.profileId,
+          updatedAt: { gte: cutoff }
+        },
+        orderBy: { updatedAt: 'desc' }
+      });
+
+      if (!existingSession) {
+        existingSession = await tx.jeenuChatSession.findFirst({
+          where: {
+            tenantId: params.tenantId,
+            profileId: params.profileId,
+            updatedAt: { gte: cutoff }
+          },
+          orderBy: { updatedAt: 'desc' }
+        });
+      }
 
       if (!existingSession) {
         existingSession = await tx.jeenuChatSession.create({
@@ -483,16 +493,26 @@ export class JeenuRepository {
     const cutoff = this.getChatRetentionCutoff();
     return prisma.$transaction(async (tx) => {
       const firstUserText = params.messages.find((m) => m.role === 'user')?.text ?? params.messages[0]?.text;
-      let existingSession = params.sessionId
-        ? await tx.jeenuChatSession.findFirst({
-            where: {
-              id: params.sessionId,
-              tenantId: params.tenantId,
-              profileId: params.profileId,
-              updatedAt: { gte: cutoff }
-            }
-          })
-        : null;
+      let existingSession = await tx.jeenuChatSession.findFirst({
+        where: {
+          ...(params.sessionId ? { id: params.sessionId } : {}),
+          tenantId: params.tenantId,
+          profileId: params.profileId,
+          updatedAt: { gte: cutoff }
+        },
+        orderBy: { updatedAt: 'desc' }
+      });
+
+      if (!existingSession) {
+        existingSession = await tx.jeenuChatSession.findFirst({
+          where: {
+            tenantId: params.tenantId,
+            profileId: params.profileId,
+            updatedAt: { gte: cutoff }
+          },
+          orderBy: { updatedAt: 'desc' }
+        });
+      }
 
       if (!existingSession) {
         existingSession = await tx.jeenuChatSession.create({
