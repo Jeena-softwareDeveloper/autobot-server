@@ -1,6 +1,6 @@
 import { OAuthProvider, OAuthStatus, type Prisma, type TenantSkill } from '@prisma/client';
 import { invalidateBotConfigCache } from '../../config/cache.js';
-import { prisma } from '../../config/prisma.js';
+import { pgPool, prisma } from '../../config/prisma.js';
 import { getIstDateWindow } from '../recovery/recovery.repository.js';
 import {
   knowledgeRepository,
@@ -280,6 +280,304 @@ export class JeenuRepository {
     }
 
     return updated;
+  }
+
+  private chatTablesInitPromise: Promise<void> | null = null;
+
+  private async ensureJeenuChatTablesOnce(): Promise<void> {
+    if (!this.chatTablesInitPromise) {
+      this.chatTablesInitPromise = (async () => {
+        await pgPool.query(`
+          CREATE TABLE IF NOT EXISTS "JeenuChatSession" (
+            "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+            "tenantId" UUID NOT NULL,
+            "profileId" UUID NOT NULL,
+            "title" TEXT NOT NULL DEFAULT 'New Chat',
+            "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            CONSTRAINT "JeenuChatSession_pkey" PRIMARY KEY ("id"),
+            CONSTRAINT "JeenuChatSession_tenantId_fkey" FOREIGN KEY ("tenantId") REFERENCES "Tenant"("id") ON DELETE CASCADE ON UPDATE CASCADE,
+            CONSTRAINT "JeenuChatSession_profileId_fkey" FOREIGN KEY ("profileId") REFERENCES "Profile"("id") ON DELETE CASCADE ON UPDATE CASCADE
+          );
+          CREATE INDEX IF NOT EXISTS "JeenuChatSession_tenantId_profileId_updatedAt_idx" ON "JeenuChatSession"("tenantId", "profileId", "updatedAt" DESC);
+
+          CREATE TABLE IF NOT EXISTS "JeenuChatMessage" (
+            "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+            "sessionId" UUID NOT NULL,
+            "tenantId" UUID NOT NULL,
+            "profileId" UUID NOT NULL,
+            "role" TEXT NOT NULL,
+            "text" TEXT NOT NULL,
+            "intent" TEXT,
+            "uiWidgetJson" JSONB,
+            "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            CONSTRAINT "JeenuChatMessage_pkey" PRIMARY KEY ("id"),
+            CONSTRAINT "JeenuChatMessage_sessionId_fkey" FOREIGN KEY ("sessionId") REFERENCES "JeenuChatSession"("id") ON DELETE CASCADE ON UPDATE CASCADE,
+            CONSTRAINT "JeenuChatMessage_tenantId_fkey" FOREIGN KEY ("tenantId") REFERENCES "Tenant"("id") ON DELETE CASCADE ON UPDATE CASCADE,
+            CONSTRAINT "JeenuChatMessage_profileId_fkey" FOREIGN KEY ("profileId") REFERENCES "Profile"("id") ON DELETE CASCADE ON UPDATE CASCADE
+          );
+          CREATE INDEX IF NOT EXISTS "JeenuChatMessage_sessionId_createdAt_idx" ON "JeenuChatMessage"("sessionId", "createdAt" ASC);
+          CREATE INDEX IF NOT EXISTS "JeenuChatMessage_tenantId_profileId_createdAt_idx" ON "JeenuChatMessage"("tenantId", "profileId", "createdAt" DESC);
+        `);
+      })().catch((err) => {
+        this.chatTablesInitPromise = null;
+        throw err;
+      });
+    }
+    return this.chatTablesInitPromise;
+  }
+
+  private deriveSessionTitle(text?: string): string {
+    const cleaned = (text ?? '').trim().replace(/\s+/g, ' ');
+    if (!cleaned) {
+      return 'New Chat';
+    }
+    return cleaned.length > 56 ? `${cleaned.slice(0, 53)}...` : cleaned;
+  }
+
+  async appendChatExchange(params: {
+    tenantId: string;
+    profileId: string;
+    sessionId?: string;
+    userText: string;
+    replyText: string;
+    intent?: string | null;
+    uiWidget?: Record<string, unknown> | null;
+  }): Promise<{
+    sessionId: string;
+    userMessageId: string;
+    assistantMessageId: string;
+  }> {
+    await this.ensureJeenuChatTablesOnce();
+
+    return prisma.$transaction(async (tx) => {
+      let existingSession = params.sessionId
+        ? await tx.jeenuChatSession.findFirst({
+            where: {
+              id: params.sessionId,
+              tenantId: params.tenantId,
+              profileId: params.profileId
+            }
+          })
+        : null;
+
+      if (!existingSession) {
+        existingSession = await tx.jeenuChatSession.create({
+          data: {
+            tenantId: params.tenantId,
+            profileId: params.profileId,
+            title: this.deriveSessionTitle(params.userText)
+          }
+        });
+      } else if (existingSession.title === 'New Chat') {
+        await tx.jeenuChatSession.update({
+          where: { id: existingSession.id },
+          data: { title: this.deriveSessionTitle(params.userText) }
+        });
+      }
+
+      const now = new Date();
+      const userMsg = await tx.jeenuChatMessage.create({
+        data: {
+          sessionId: existingSession.id,
+          tenantId: params.tenantId,
+          profileId: params.profileId,
+          role: 'user',
+          text: params.userText,
+          createdAt: now
+        },
+        select: { id: true }
+      });
+
+      const assistantMsg = await tx.jeenuChatMessage.create({
+        data: {
+          sessionId: existingSession.id,
+          tenantId: params.tenantId,
+          profileId: params.profileId,
+          role: 'assistant',
+          text: params.replyText,
+          intent: params.intent ?? null,
+          ...(params.uiWidget ? { uiWidgetJson: params.uiWidget as Prisma.InputJsonValue } : {}),
+          createdAt: new Date(now.getTime() + 1)
+        },
+        select: { id: true }
+      });
+
+      await tx.jeenuChatSession.update({
+        where: { id: existingSession.id },
+        data: { updatedAt: new Date() }
+      });
+
+      return {
+        sessionId: existingSession.id,
+        userMessageId: userMsg.id,
+        assistantMessageId: assistantMsg.id
+      };
+    });
+  }
+
+  async recordChatMessages(params: {
+    tenantId: string;
+    profileId: string;
+    sessionId?: string;
+    messages: Array<{
+      role: 'user' | 'assistant';
+      text: string;
+      intent?: string | null;
+      uiWidget?: Record<string, unknown> | null;
+    }>;
+  }): Promise<{
+    sessionId: string;
+    messageIds: string[];
+  }> {
+    await this.ensureJeenuChatTablesOnce();
+
+    return prisma.$transaction(async (tx) => {
+      const firstUserText = params.messages.find((m) => m.role === 'user')?.text ?? params.messages[0]?.text;
+      let existingSession = params.sessionId
+        ? await tx.jeenuChatSession.findFirst({
+            where: {
+              id: params.sessionId,
+              tenantId: params.tenantId,
+              profileId: params.profileId
+            }
+          })
+        : null;
+
+      if (!existingSession) {
+        existingSession = await tx.jeenuChatSession.create({
+          data: {
+            tenantId: params.tenantId,
+            profileId: params.profileId,
+            title: this.deriveSessionTitle(firstUserText)
+          }
+        });
+      }
+
+      const baseMs = Date.now();
+      const messageIds: string[] = [];
+      for (let idx = 0; idx < params.messages.length; idx += 1) {
+        const entry = params.messages[idx]!;
+        const created = await tx.jeenuChatMessage.create({
+          data: {
+            sessionId: existingSession.id,
+            tenantId: params.tenantId,
+            profileId: params.profileId,
+            role: entry.role,
+            text: entry.text,
+            intent: entry.intent ?? null,
+            ...(entry.uiWidget ? { uiWidgetJson: entry.uiWidget as Prisma.InputJsonValue } : {}),
+            createdAt: new Date(baseMs + idx)
+          },
+          select: { id: true }
+        });
+        messageIds.push(created.id);
+      }
+
+      await tx.jeenuChatSession.update({
+        where: { id: existingSession.id },
+        data: { updatedAt: new Date() }
+      });
+
+      return {
+        sessionId: existingSession.id,
+        messageIds
+      };
+    });
+  }
+
+  async getChatHistory(params: {
+    tenantId: string;
+    profileId: string;
+    sessionId?: string;
+  }) {
+    await this.ensureJeenuChatTablesOnce();
+
+    const rawSessions = await prisma.jeenuChatSession.findMany({
+      where: {
+        tenantId: params.tenantId,
+        profileId: params.profileId
+      },
+      orderBy: { updatedAt: 'desc' },
+      take: 25,
+      include: {
+        _count: { select: { messages: true } },
+        messages: {
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+          select: { text: true, createdAt: true }
+        }
+      }
+    });
+
+    const activeSession = params.sessionId
+      ? rawSessions.find((s) => s.id === params.sessionId) ??
+        (await prisma.jeenuChatSession.findFirst({
+          where: {
+            id: params.sessionId,
+            tenantId: params.tenantId,
+            profileId: params.profileId
+          }
+        }))
+      : rawSessions[0] ?? null;
+
+    const messages = activeSession
+      ? await prisma.jeenuChatMessage.findMany({
+          where: { sessionId: activeSession.id },
+          orderBy: { createdAt: 'asc' },
+          take: 120
+        })
+      : [];
+
+    return {
+      sessionId: activeSession?.id ?? null,
+      sessions: rawSessions.map((s) => ({
+        id: s.id,
+        title: s.title,
+        messageCount: s._count.messages,
+        lastMessagePreview: s.messages[0]?.text.slice(0, 120) ?? '',
+        updatedAt: s.updatedAt.toISOString(),
+        createdAt: s.createdAt.toISOString()
+      })),
+      messages: messages.map((m) => ({
+        id: m.id,
+        role: m.role as 'user' | 'assistant',
+        text: m.text,
+        intent: m.intent,
+        uiWidget: (m.uiWidgetJson as Record<string, unknown> | null) ?? null,
+        createdAt: m.createdAt.toISOString()
+      }))
+    };
+  }
+
+  async listRecentMessagesForPrompt(
+    tenantId: string,
+    profileId: string,
+    sessionId: string
+  ): Promise<Array<{ role: 'user' | 'assistant'; text: string }>> {
+    await this.ensureJeenuChatTablesOnce();
+    const rows = await prisma.jeenuChatMessage.findMany({
+      where: { sessionId, tenantId, profileId },
+      orderBy: { createdAt: 'desc' },
+      take: 8,
+      select: { role: true, text: true }
+    });
+    return rows.reverse().map((r) => ({
+      role: r.role === 'assistant' ? 'assistant' : 'user',
+      text: r.text
+    }));
+  }
+
+  async deleteChatSession(tenantId: string, profileId: string, sessionId: string): Promise<boolean> {
+    await this.ensureJeenuChatTablesOnce();
+    const deleted = await prisma.jeenuChatSession.deleteMany({
+      where: {
+        id: sessionId,
+        tenantId,
+        profileId
+      }
+    });
+    return deleted.count > 0;
   }
 }
 

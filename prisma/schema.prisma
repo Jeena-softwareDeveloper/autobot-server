@@ -154,6 +154,8 @@ model Profile {
   updatedSubscriptionPlans    SubscriptionPlan[]          @relation("SubscriptionPlanUpdatedBy")
   initiatedSubscriptionOrders PlatformSubscriptionOrder[] @relation("SubscriptionOrderInitiatedBy")
   adminAuditLogs              AdminAuditLog[]             @relation("AdminAuditActor")
+  jeenuChatSessions           JeenuChatSession[]
+  jeenuChatMessages           JeenuChatMessage[]
 }
 
 model OtpSession {
@@ -253,6 +255,8 @@ model Tenant {
   automationRules    AutomationRule[]
   mcpServers         TenantMcpServer[]
   aiProfile          TenantAiProfile?
+  jeenuChatSessions  JeenuChatSession[]
+  jeenuChatMessages  JeenuChatMessage[]
 
   @@index([ownerProfileId])
   @@index([currentPlanId])
@@ -748,4 +752,38 @@ model TenantAiProfile {
   updatedAt            DateTime @updatedAt
 
   tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+}
+
+model JeenuChatSession {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId  String   @db.Uuid
+  profileId String   @db.Uuid
+  title     String   @default("New Chat")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  tenant   Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  profile  Profile            @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  messages JeenuChatMessage[]
+
+  @@index([tenantId, profileId, updatedAt(sort: Desc)])
+}
+
+model JeenuChatMessage {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  sessionId    String   @db.Uuid
+  tenantId     String   @db.Uuid
+  profileId    String   @db.Uuid
+  role         String
+  text         String   @db.Text
+  intent       String?
+  uiWidgetJson Json?
+  createdAt    DateTime @default(now())
+
+  session JeenuChatSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  tenant  Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  profile Profile          @relation(fields: [profileId], references: [id], onDelete: Cascade)
+
+  @@index([sessionId, createdAt(sort: Asc)])
+  @@index([tenantId, profileId, createdAt(sort: Desc)])
 }
