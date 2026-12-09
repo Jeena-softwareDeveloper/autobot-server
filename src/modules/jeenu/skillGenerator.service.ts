@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type { KnowledgeDocType, Prisma, TenantAiProfile, TenantSkill } from '@prisma/client';
 import { z } from 'zod';
-import { env } from '../../config/env.js';
+import { hasEnvOAuthCredentials } from '../engine/universalIntegrations.js';
 import { logger } from '../../config/logger.js';
 import { pgPool, prisma } from '../../config/prisma.js';
 import { askDeepSeekJson } from '../../lib/deepseek.js';
@@ -278,17 +278,6 @@ function describeLocaleTarget(localeKey: string): string {
   }
 }
 
-function hasEnvOAuthCredentials(appKey: string): boolean {
-  const k = appKey.toLowerCase();
-  if (['meta_ads', 'facebook_pages', 'facebook_leads', 'instagram_business', 'whatsapp'].includes(k)) {
-    return Boolean(env.META_APP_ID && env.META_APP_SECRET);
-  }
-  if (['gmail', 'google_sheets', 'google_drive', 'google_calendar', 'google-contacts', 'google-forms'].includes(k)) {
-    return Boolean(env.GOOGLE_OAUTH_CLIENT_ID && env.GOOGLE_CLIENT_SECRET);
-  }
-  return false;
-}
-
 async function listConnectableCatalogForAi(businessText: string): Promise<
   Array<{ appKey: string; displayName: string; category: string; description: string }>
 > {
@@ -310,7 +299,8 @@ async function listConnectableCatalogForAi(businessText: string): Promise<
     displayName: piece.displayName,
     category: piece.category,
     description: piece.description,
-    authType: piece.authType
+    authType: piece.authType,
+    authUrl: piece.authUrl ?? null
   }));
 
   const curatedKeys = new Set(curatedList.map((c) => c.appKey.toLowerCase().replace(/-/g, '_')));
@@ -322,7 +312,8 @@ async function listConnectableCatalogForAi(businessText: string): Promise<
       displayName: m.displayName,
       category: mapActivepiecesCategory(m.categories),
       description: m.description,
-      authType: m.auth.authType
+      authType: m.auth.authType,
+      authUrl: m.auth.authUrl ?? null
     }));
 
   const businessTokens = businessText
@@ -342,38 +333,30 @@ async function listConnectableCatalogForAi(businessText: string): Promise<
     }
     const isOAuthReady =
       rawItem.authType !== 'OAUTH2' ||
-      Boolean((prov?.clientId && prov?.clientSecretEncrypted) || hasEnvOAuthCredentials(rawItem.appKey));
+      Boolean(
+        (prov?.clientId && prov?.clientSecretEncrypted) ||
+          hasEnvOAuthCredentials(rawItem.appKey, rawItem.authUrl)
+      );
     if (!isOAuthReady) {
       continue;
     }
 
-    const isUniversalSmbCurated = [
-      'whatsapp',
-      'meta_ads',
-      'facebook_leads',
-      'facebook_pages',
-      'instagram_business',
-      'gmail',
-      'google_sheets',
-      'google_drive',
-      'hubspot',
-      'slack',
-      'telegram_bot'
-    ].includes(rawItem.appKey.toLowerCase().replace(/-/g, '_'));
-
-    let score = isUniversalSmbCurated ? 180 : curatedKeys.has(rawItem.appKey.toLowerCase().replace(/-/g, '_')) ? 110 : 10;
+    const hasAdminCreds = Boolean(prov?.clientId && prov?.clientSecretEncrypted);
+    let score = hasAdminCreds
+      ? 150
+      : hasEnvOAuthCredentials(rawItem.appKey, rawItem.authUrl)
+        ? 120
+        : rawItem.authType === 'NONE'
+          ? 20
+          : 40;
+    if (['MARKETING', 'COMMUNICATION', 'COMMERCE', 'CRM', 'PRODUCTIVITY'].includes(rawItem.category)) {
+      score += 30;
+    }
     const hay = `${rawItem.appKey} ${rawItem.displayName} ${rawItem.category} ${rawItem.description}`.toLowerCase();
     for (const token of businessTokens) {
       if (token.length >= 4 && hay.includes(token)) {
-        score += 25;
+        score += 35;
       }
-    }
-    if (
-      /^(razorpay|stripe|cashfree-payments|autocalls|vapi|bland-ai|retell-ai|twilio|calendly|bigin-by-zoho|zoho-crm|zoho-books|zoho-invoice|google-calendar|google-my-business|google-contacts|google-forms|resend|sendgrid|airtable|notion|woocommerce|shopify)$/i.test(
-        rawItem.appKey
-      )
-    ) {
-      score += 140;
     }
     scored.push({
       item: {
@@ -693,22 +676,28 @@ function buildFallbackWorkspace(params: {
       summary: `Here are high-impact actions for ${params.businessName} (${params.industry}):`,
       ideas: [
         {
-          title: 'Launch Local Meta Ad',
-          reason: `Reach nearby prospects in ${cityLabel} with a direct WhatsApp campaign.`,
-          actionPrompt: `Create a ₹500/day Meta Ad for ${params.businessName}`,
-          appKey: 'meta_ads'
+          title: 'Launch Local Paid Campaign',
+          reason: `Reach nearby prospects in ${cityLabel} with targeted digital outreach.`,
+          actionPrompt: `Create a local ad campaign for ${params.businessName}`,
+          appKey:
+            params.connectableApps.find((a) => a.category === 'MARKETING')?.appKey ??
+            params.connectableApps[0]?.appKey
         },
         {
           title: 'Find & Message Prospects',
-          reason: `Discover ${params.industry} leads in ${cityLabel} and send a tailored WhatsApp intro.`,
+          reason: `Discover ${params.industry} leads in ${cityLabel} and send a tailored customer intro.`,
           actionPrompt: `Find 20 ${params.industry} leads in ${cityLabel}`,
-          appKey: 'whatsapp'
+          appKey:
+            params.connectableApps.find((a) => a.category === 'COMMUNICATION')?.appKey ??
+            params.connectableApps[1]?.appKey
         },
         {
           title: 'Automate Payment Reminders',
           reason: 'Follow up on pending dues with polite reminders and Direct UPI links.',
           actionPrompt: 'Show overdue dues',
-          appKey: 'whatsapp'
+          appKey:
+            params.connectableApps.find((a) => a.category === 'COMMERCE')?.appKey ??
+            params.connectableApps.find((a) => a.category === 'COMMUNICATION')?.appKey
         }
       ]
     },

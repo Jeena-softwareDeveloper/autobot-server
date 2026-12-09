@@ -3,11 +3,7 @@ import { authMiddleware } from '../../middlewares/authMiddleware.js';
 import { tenantGuard } from '../../middlewares/tenantGuard.js';
 import { validateRequest } from '../../middlewares/validateRequest.js';
 import { activitiesController } from './activities.controller.js';
-import {
-  botChannelParamsSchema,
-  botChannelQuerySchema,
-  liveActivitiesQuerySchema
-} from './activities.validation.js';
+import { liveActivitiesQuerySchema } from './activities.validation.js';
 
 export async function activitiesRoutes(app: FastifyInstance): Promise<void> {
   app.register(async (authenticatedApp) => {
@@ -20,19 +16,6 @@ export async function activitiesRoutes(app: FastifyInstance): Promise<void> {
         preHandler: [validateRequest({ query: liveActivitiesQuerySchema })]
       },
       activitiesController.getLive.bind(activitiesController)
-    );
-
-    authenticatedApp.get(
-      '/channel/:channel',
-      {
-        preHandler: [
-          validateRequest({
-            params: botChannelParamsSchema,
-            query: botChannelQuerySchema
-          })
-        ]
-      },
-      activitiesController.getChannelDetail.bind(activitiesController)
     );
   });
 }

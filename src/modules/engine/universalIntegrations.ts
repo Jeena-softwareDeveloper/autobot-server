@@ -40,16 +40,6 @@ interface GenericOAuthStatePayload extends Record<string, unknown> {
   legacyProvider?: OAuthProvider;
 }
 
-const META_FAMILY_KEYS = new Set([
-  'meta_ads',
-  'facebook_pages',
-  'facebook_leads',
-  'instagram_business',
-  'whatsapp'
-]);
-
-const GOOGLE_FAMILY_KEYS = new Set(['gmail', 'google_sheets', 'google_drive']);
-
 let ensureTablesPromise: Promise<void> | null = null;
 
 export async function ensureEngineTablesOnce(): Promise<void> {
@@ -163,40 +153,78 @@ export async function ensureEngineTablesOnce(): Promise<void> {
   return ensureTablesPromise;
 }
 
-function buildGenericCallbackUri(appKey: string): string {
-  if (appKey === 'meta_ads' && env.META_REDIRECT_URI) {
+function envAppPrefix(appKey: string): string {
+  return appKey.trim().toUpperCase().replace(/[^A-Z0-9]+/g, '_');
+}
+
+function isFacebookAuthUrl(authUrl?: string | null): boolean {
+  return Boolean(authUrl && /facebook\.com/i.test(authUrl));
+}
+
+function isGoogleAuthUrl(authUrl?: string | null): boolean {
+  return Boolean(authUrl && /accounts\.google\.com/i.test(authUrl));
+}
+
+function buildGenericCallbackUri(
+  appKey: string,
+  configJson?: Record<string, unknown>,
+  scopes?: string[]
+): string {
+  if (typeof configJson?.['redirectUri'] === 'string' && configJson['redirectUri'].trim()) {
+    return configJson['redirectUri'].trim();
+  }
+  const dynRedirect = process.env[`${envAppPrefix(appKey)}_REDIRECT_URI`]?.trim();
+  if (dynRedirect) {
+    return dynRedirect;
+  }
+  if (scopes?.includes('ads_management') && env.META_REDIRECT_URI) {
     return env.META_REDIRECT_URI;
   }
-  if (appKey === 'whatsapp' && env.META_WA_REDIRECT_URI) {
+  if (scopes?.includes('whatsapp_business_messaging') && env.META_WA_REDIRECT_URI) {
     return env.META_WA_REDIRECT_URI;
   }
   const base = env.SERVER_PUBLIC_BASE_URL.replace(/\/+$/, '');
   return `${base}/api/v1/integrations/${encodeURIComponent(appKey)}/callback`;
 }
 
-function resolveEnvPlatformFallback(appKey: string): {
+export function resolveEnvPlatformFallback(
+  appKey: string,
+  authUrl?: string | null
+): {
   clientId: string | null;
   clientSecret: string | null;
 } {
-  const canonical = appKey.trim().toLowerCase().replace(/-/g, '_');
-  if (META_FAMILY_KEYS.has(canonical)) {
+  const prefix = envAppPrefix(appKey);
+  const directClientId = process.env[`${prefix}_CLIENT_ID`]?.trim() || null;
+  const directClientSecret = process.env[`${prefix}_CLIENT_SECRET`]?.trim() || null;
+  if (directClientId && directClientSecret) {
+    return { clientId: directClientId, clientSecret: directClientSecret };
+  }
+
+  if (isFacebookAuthUrl(authUrl)) {
     return {
       clientId: env.META_APP_ID ?? null,
       clientSecret: env.META_APP_SECRET ?? null
     };
   }
-  if (GOOGLE_FAMILY_KEYS.has(canonical)) {
+  if (isGoogleAuthUrl(authUrl)) {
     const firstGoogleClientId = env.GOOGLE_CLIENT_ID?.split(',')[0]?.trim() || null;
     return {
       clientId: env.GOOGLE_OAUTH_CLIENT_ID ?? firstGoogleClientId,
       clientSecret: env.GOOGLE_CLIENT_SECRET ?? null
     };
   }
-  return { clientId: null, clientSecret: null };
+  return { clientId: directClientId, clientSecret: directClientSecret };
+}
+
+export function hasEnvOAuthCredentials(appKey: string, authUrl?: string | null): boolean {
+  const creds = resolveEnvPlatformFallback(appKey, authUrl);
+  return Boolean(creds.clientId && creds.clientSecret);
 }
 
 async function resolveCompiledOAuthAccountInfo(
   appKey: string,
+  authUrl: string | null | undefined,
   accessToken: string,
   fallbackDisplayName: string
 ): Promise<{
@@ -204,9 +232,9 @@ async function resolveCompiledOAuthAccountInfo(
   accountLabel: string;
   metadata?: Record<string, unknown>;
 }> {
-  const canonical = appKey.trim().toLowerCase().replace(/-/g, '_');
+  const urlLower = (authUrl ?? '').toLowerCase();
   try {
-    if (GOOGLE_FAMILY_KEYS.has(canonical)) {
+    if (isGoogleAuthUrl(urlLower)) {
       const res = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
         headers: { Authorization: `Bearer ${accessToken}` },
         signal: AbortSignal.timeout(8000)
@@ -218,7 +246,7 @@ async function resolveCompiledOAuthAccountInfo(
           accountLabel: info.email ?? info.name ?? fallbackDisplayName
         };
       }
-    } else if (META_FAMILY_KEYS.has(canonical)) {
+    } else if (isFacebookAuthUrl(urlLower)) {
       const res = await fetch(
         `https://graph.facebook.com/v21.0/me?fields=id,name&access_token=${encodeURIComponent(accessToken)}`,
         { signal: AbortSignal.timeout(8000) }
@@ -230,7 +258,7 @@ async function resolveCompiledOAuthAccountInfo(
           accountLabel: me.name ?? fallbackDisplayName
         };
       }
-    } else if (canonical === 'hubspot') {
+    } else if (urlLower.includes('hubspot.com')) {
       const res = await fetch(
         `https://api.hubapi.com/oauth/v1/access-tokens/${encodeURIComponent(accessToken)}`,
         { signal: AbortSignal.timeout(8000) }
@@ -238,11 +266,11 @@ async function resolveCompiledOAuthAccountInfo(
       if (res.ok) {
         const data = (await res.json()) as { hub_id?: number; hub_domain?: string; user?: string };
         return {
-          externalAccountId: String(data.hub_id ?? 'hubspot'),
+          externalAccountId: String(data.hub_id ?? appKey),
           accountLabel: data.hub_domain ?? data.user ?? fallbackDisplayName
         };
       }
-    } else if (canonical === 'slack') {
+    } else if (urlLower.includes('slack.com')) {
       const res = await fetch('https://slack.com/api/auth.test', {
         headers: { Authorization: `Bearer ${accessToken}` },
         signal: AbortSignal.timeout(8000)
@@ -250,7 +278,7 @@ async function resolveCompiledOAuthAccountInfo(
       if (res.ok) {
         const data = (await res.json()) as { team_id?: string; team?: string; user?: string };
         return {
-          externalAccountId: data.team_id ?? 'slack_team',
+          externalAccountId: data.team_id ?? appKey,
           accountLabel: data.team ?? data.user ?? fallbackDisplayName
         };
       }
@@ -382,7 +410,9 @@ export class UniversalIntegrationsService {
       where: { appKey: { in: keyCandidates } }
     });
 
-    const fallback = resolveEnvPlatformFallback(appKey);
+    const resolved = this.resolvePiece(appKey);
+    const authUrl = resolved ? normalizeUnifiedPieceMetadata(resolved).authUrl : null;
+    const fallback = resolveEnvPlatformFallback(appKey, authUrl);
     const clientId = row?.clientId?.trim() || fallback.clientId;
     const clientSecret =
       row?.clientSecretEncrypted && row.clientSecretEncrypted.trim().length > 0
@@ -410,7 +440,11 @@ export class UniversalIntegrationsService {
     return this.getAllMergedPieces().map((resolved) => {
       const meta = normalizeUnifiedPieceMetadata(resolved);
       const row = byKey.get(meta.appKey);
-      const fallback = resolveEnvPlatformFallback(meta.appKey);
+      const fallback = resolveEnvPlatformFallback(meta.appKey, meta.authUrl);
+      const configJson =
+        row?.configJson && typeof row.configJson === 'object' && !Array.isArray(row.configJson)
+          ? (row.configJson as Record<string, unknown>)
+          : undefined;
       const effectiveClientId = row?.clientId?.trim() || fallback.clientId;
       const hasClientSecret = Boolean(
         (row?.clientSecretEncrypted && row.clientSecretEncrypted.trim().length > 0) ||
@@ -427,7 +461,10 @@ export class UniversalIntegrationsService {
         clientId: effectiveClientId,
         hasClientSecret,
         scopes: meta.scopes,
-        callbackUrl: meta.authType === 'OAUTH2' ? buildGenericCallbackUri(meta.appKey) : null,
+        callbackUrl:
+          meta.authType === 'OAUTH2'
+            ? buildGenericCallbackUri(meta.appKey, configJson, meta.scopes)
+            : null,
         actionCount: meta.actions.length,
         triggerCount: meta.triggers.length,
         updatedAt: row?.updatedAt ?? null
@@ -796,7 +833,7 @@ export class UniversalIntegrationsService {
         providerMap.get(piece.appKey) ??
         providerMap.get(piece.appKey.toLowerCase()) ??
         providerMap.get(canonical);
-      const fallback = resolveEnvPlatformFallback(piece.appKey);
+      const fallback = resolveEnvPlatformFallback(piece.appKey, piece.authUrl);
       const hasPlatformCredentials =
         piece.authType !== 'OAUTH2' ||
         Boolean(
@@ -970,36 +1007,40 @@ export class UniversalIntegrationsService {
       );
     }
 
+    const isWaMessaging = Boolean(piece.scopes?.includes('whatsapp_business_messaging'));
+    const isMetaAdsScope = Boolean(piece.scopes?.includes('ads_management'));
     const state = signState({
       tenantId,
       profileId,
       appKey: piece.appKey,
-      ...(piece.appKey === 'whatsapp' && env.META_WA_REDIRECT_URI
+      ...(isWaMessaging && env.META_WA_REDIRECT_URI
         ? { provider: 'WHATSAPP_CLOUD', legacyProvider: OAuthProvider.WHATSAPP_CLOUD }
         : {})
     } satisfies GenericOAuthStatePayload);
 
     const params = new URLSearchParams({
       client_id: platform.clientId,
-      redirect_uri: buildGenericCallbackUri(piece.appKey),
+      redirect_uri: buildGenericCallbackUri(piece.appKey, platform.configJson, piece.scopes),
       response_type: 'code',
       state,
       ...(piece.scopes && piece.scopes.length > 0 ? { scope: piece.scopes.join(' ') } : {}),
       ...(piece.extraAuthParams ?? {})
     });
 
-    if (piece.appKey === 'meta_ads' && env.META_ADS_CONFIG_ID) {
-      params.set('config_id', env.META_ADS_CONFIG_ID);
+    const configuredConfigId =
+      (typeof platform.configJson['configId'] === 'string' && platform.configJson['configId'].trim()) ||
+      process.env[`${envAppPrefix(piece.appKey)}_CONFIG_ID`]?.trim() ||
+      (isMetaAdsScope ? env.META_ADS_CONFIG_ID : isWaMessaging ? env.META_WA_CONFIG_ID : undefined);
+
+    if (configuredConfigId) {
+      params.set('config_id', configuredConfigId);
       params.set('override_default_response_type', 'true');
-      params.set('scope', env.META_ADS_SCOPES);
+      if (isMetaAdsScope && env.META_ADS_SCOPES) {
+        params.set('scope', env.META_ADS_SCOPES);
+      }
     }
 
-    if (piece.appKey === 'whatsapp' && env.META_WA_CONFIG_ID) {
-      params.set('config_id', env.META_WA_CONFIG_ID);
-      params.set('override_default_response_type', 'true');
-    }
-
-    if (META_FAMILY_KEYS.has(piece.appKey) && !params.has('config_id') && piece.scopes) {
+    if (isFacebookAuthUrl(piece.authUrl) && !params.has('config_id') && piece.scopes) {
       params.set('scope', piece.scopes.join(','));
     }
 
@@ -1048,7 +1089,7 @@ export class UniversalIntegrationsService {
         body: new URLSearchParams({
           client_id: platform.clientId,
           client_secret: platform.clientSecret,
-          redirect_uri: buildGenericCallbackUri(piece.appKey),
+          redirect_uri: buildGenericCallbackUri(piece.appKey, platform.configJson, piece.scopes),
           code: query.code,
           grant_type: 'authorization_code'
         }).toString(),
@@ -1079,7 +1120,7 @@ export class UniversalIntegrationsService {
         throw new Error('Provider response missing access_token');
       }
 
-      if (META_FAMILY_KEYS.has(piece.appKey.toLowerCase().replace(/-/g, '_'))) {
+      if (isFacebookAuthUrl(piece.authUrl)) {
         const longLivedParams = new URLSearchParams({
           grant_type: 'fb_exchange_token',
           client_id: platform.clientId,
@@ -1105,7 +1146,7 @@ export class UniversalIntegrationsService {
       const accountInfo =
         resolved.kind === 'curated' && resolved.piece.resolveAccountInfo
           ? await resolved.piece.resolveAccountInfo(accessToken)
-          : await resolveCompiledOAuthAccountInfo(piece.appKey, accessToken, piece.displayName);
+          : await resolveCompiledOAuthAccountInfo(piece.appKey, piece.authUrl, accessToken, piece.displayName);
 
       const expiresAt =
         typeof expiresIn === 'number' ? new Date(Date.now() + expiresIn * 1000) : null;
@@ -1281,21 +1322,27 @@ export class UniversalIntegrationsService {
       legacyProvider: provider
     } satisfies GenericOAuthStatePayload);
 
+    const isMetaAdsScope = Boolean(piece.scopes?.includes('ads_management'));
+    const configuredConfigId =
+      (typeof platform.configJson['configId'] === 'string' && platform.configJson['configId'].trim()) ||
+      process.env[`${envAppPrefix(piece.appKey)}_CONFIG_ID`]?.trim() ||
+      (isMetaAdsScope ? env.META_ADS_CONFIG_ID : undefined);
+
     const queryParams: Record<string, string> = {
       client_id: platform.clientId,
-      redirect_uri: buildGenericCallbackUri(piece.appKey),
+      redirect_uri: buildGenericCallbackUri(piece.appKey, platform.configJson, piece.scopes),
       state,
       response_type: 'code'
     };
 
-    if (provider === OAuthProvider.META_ADS && env.META_ADS_CONFIG_ID) {
-      queryParams['config_id'] = env.META_ADS_CONFIG_ID;
+    if (configuredConfigId) {
+      queryParams['config_id'] = configuredConfigId;
       queryParams['override_default_response_type'] = 'true';
     } else {
       queryParams['scope'] =
         provider === OAuthProvider.META_ADS
           ? env.META_ADS_SCOPES
-          : 'whatsapp_business_management,whatsapp_business_messaging,business_management';
+          : (piece.scopes ?? []).join(',') || 'public_profile';
     }
 
     const params = new URLSearchParams(queryParams);
