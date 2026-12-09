@@ -45,6 +45,13 @@ let ensureTablesPromise: Promise<void> | null = null;
 export async function ensureEngineTablesOnce(): Promise<void> {
   if (!ensureTablesPromise) {
     ensureTablesPromise = (async () => {
+      // Additive enum value; ALTER TYPE cannot run inside a multi-statement transaction.
+      await pgPool
+        .query(`ALTER TYPE "OAuthStatus" ADD VALUE IF NOT EXISTS 'NEEDS_REAUTH'`)
+        .catch((err) => {
+          logger.warn({ err }, 'Could not add NEEDS_REAUTH to OAuthStatus enum');
+        });
+
       await pgPool.query(`
         CREATE TABLE IF NOT EXISTS "IntegrationProvider" (
           "id" UUID NOT NULL DEFAULT gen_random_uuid(),
@@ -1702,6 +1709,184 @@ export class UniversalIntegrationsService {
     }
 
     return null;
+  }
+
+  async markIntegrationNeedsReauth(
+    tenantId: string,
+    appKey: string,
+    reason?: string
+  ): Promise<void> {
+    await ensureEngineTablesOnce();
+    const resolved = this.resolvePiece(appKey);
+    const targetKey = resolved?.appKey ?? appKey;
+    const keyCandidates = Array.from(
+      new Set([
+        targetKey,
+        targetKey.toLowerCase(),
+        targetKey.toLowerCase().replace(/-/g, '_'),
+        targetKey.toLowerCase().replace(/_/g, '-')
+      ])
+    );
+
+    const row = await prisma.tenantIntegration.findFirst({
+      where: { tenantId, appKey: { in: keyCandidates } }
+    });
+    if (!row) {
+      return;
+    }
+
+    const metadata =
+      row.metadataJson && typeof row.metadataJson === 'object' && !Array.isArray(row.metadataJson)
+        ? (row.metadataJson as Record<string, unknown>)
+        : {};
+
+    await prisma.tenantIntegration
+      .update({
+        where: { id: row.id },
+        data: {
+          status: OAuthStatus.NEEDS_REAUTH,
+          metadataJson: {
+            ...metadata,
+            reauthReason: reason ?? 'Refresh token rejected by provider',
+            needsReauthAt: new Date().toISOString()
+          } as Prisma.InputJsonValue
+        }
+      })
+      .catch((err) => {
+        logger.warn({ err, tenantId, appKey: targetKey }, 'Failed to mark integration as NEEDS_REAUTH');
+      });
+
+    invalidateOAuthCache(tenantId);
+  }
+
+  async refreshIntegrationToken(
+    tenantId: string,
+    appKey: string
+  ): Promise<{
+    credentials: DecryptedPieceCredentials | null;
+    refreshed: boolean;
+    needsReauth: boolean;
+    reason?: string;
+  }> {
+    await ensureEngineTablesOnce();
+    const resolved = this.resolvePiece(appKey);
+    if (!resolved) {
+      return { credentials: null, refreshed: false, needsReauth: false };
+    }
+    const piece = normalizeUnifiedPieceMetadata(resolved);
+
+    if (piece.authType !== 'OAUTH2') {
+      return {
+        credentials: await this.getValidCredentials(tenantId, piece.appKey),
+        refreshed: false,
+        needsReauth: false
+      };
+    }
+
+    const row = await prisma.tenantIntegration.findFirst({
+      where: { tenantId, appKey: piece.appKey, status: OAuthStatus.CONNECTED }
+    });
+    if (!row) {
+      return { credentials: null, refreshed: false, needsReauth: false };
+    }
+
+    const expiresAtMs = row.expiresAt?.getTime() ?? null;
+    const expiresSoon = expiresAtMs !== null && expiresAtMs - Date.now() < 5 * 60 * 1000;
+    if (!expiresSoon) {
+      return {
+        credentials: await this.getValidCredentials(tenantId, piece.appKey),
+        refreshed: false,
+        needsReauth: false
+      };
+    }
+
+    const refreshToken = row.refreshTokenEncrypted ? decryptSecret(row.refreshTokenEncrypted) : null;
+    if (!refreshToken) {
+      const reason = 'Access token expired and no refresh token is stored';
+      await this.markIntegrationNeedsReauth(tenantId, piece.appKey, reason);
+      return { credentials: null, refreshed: false, needsReauth: true, reason };
+    }
+    if (!piece.tokenUrl) {
+      return {
+        credentials: await this.getValidCredentials(tenantId, piece.appKey),
+        refreshed: false,
+        needsReauth: false
+      };
+    }
+
+    const platform = await this.resolvePlatformCredentials(piece.appKey);
+    if (!platform.clientId || !platform.clientSecret) {
+      return {
+        credentials: await this.getValidCredentials(tenantId, piece.appKey),
+        refreshed: false,
+        needsReauth: false
+      };
+    }
+
+    try {
+      const refreshRes = await fetch(piece.tokenUrl, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/x-www-form-urlencoded'
+        },
+        body: new URLSearchParams({
+          grant_type: 'refresh_token',
+          refresh_token: refreshToken,
+          client_id: platform.clientId,
+          client_secret: platform.clientSecret
+        }).toString(),
+        signal: AbortSignal.timeout(10000)
+      });
+
+      const rawBody = await refreshRes.text().catch(() => '');
+      if (!refreshRes.ok) {
+        const reason =
+          parseMetaErrorMessage(rawBody) ??
+          `Token refresh rejected (${refreshRes.status})`;
+        await this.markIntegrationNeedsReauth(tenantId, piece.appKey, reason);
+        return { credentials: null, refreshed: false, needsReauth: true, reason };
+      }
+
+      const refreshed = JSON.parse(rawBody) as {
+        access_token?: string;
+        refresh_token?: string;
+        expires_in?: number;
+      };
+      if (!refreshed.access_token) {
+        const reason = 'Refresh response did not contain an access token';
+        await this.markIntegrationNeedsReauth(tenantId, piece.appKey, reason);
+        return { credentials: null, refreshed: false, needsReauth: true, reason };
+      }
+
+      const expiresAt =
+        typeof refreshed.expires_in === 'number'
+          ? new Date(Date.now() + refreshed.expires_in * 1000)
+          : null;
+
+      await prisma.tenantIntegration.update({
+        where: { id: row.id },
+        data: {
+          accessTokenEncrypted: encryptSecret(refreshed.access_token),
+          ...(refreshed.refresh_token
+            ? { refreshTokenEncrypted: encryptSecret(refreshed.refresh_token) }
+            : {}),
+          ...(expiresAt ? { expiresAt } : {}),
+          status: OAuthStatus.CONNECTED
+        }
+      });
+      invalidateOAuthCache(tenantId);
+
+      return {
+        credentials: await this.getValidCredentials(tenantId, piece.appKey),
+        refreshed: true,
+        needsReauth: false
+      };
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : 'Token refresh request failed';
+      logger.warn({ err, tenantId, appKey: piece.appKey }, 'Pre-flight OAuth refresh failed');
+      return { credentials: null, refreshed: false, needsReauth: true, reason };
+    }
   }
 
   async resolvePropOptions(

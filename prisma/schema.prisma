@@ -36,6 +36,7 @@ enum OAuthStatus {
   CONNECTED
   EXPIRED
   DISCONNECTED
+  NEEDS_REAUTH
 }
 
 enum KnowledgeDocType {

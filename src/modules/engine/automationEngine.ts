@@ -11,6 +11,7 @@ import {
   getCompiledPieceMeta,
   loadCompiledPieceModule
 } from './compiledPieceLoader.js';
+import { executeUnifiedAction } from './unifiedExecutor.js';
 import { ensureEngineTablesOnce, universalIntegrations } from './universalIntegrations.js';
 
 export const AUTOMATION_QUEUE_NAMES = {
@@ -276,19 +277,22 @@ export class AutomationEngineService {
       actionKey: string;
       actionConfig: Prisma.JsonValue;
     },
-    triggerPayload: Record<string, unknown>
+    triggerPayload: Record<string, unknown>,
+    source: 'AUTOMATION' | 'SCHEDULE' = 'AUTOMATION'
   ): Promise<Record<string, unknown>> {
     const resolvedInput = interpolateTemplateValue(
       asRecord(rule.actionConfig),
       triggerPayload
     ) as Record<string, unknown>;
 
-    return universalIntegrations.executeAction(
-      rule.tenantId,
-      rule.actionAppKey,
-      rule.actionKey,
-      resolvedInput
-    );
+    return executeUnifiedAction({
+      tenantId: rule.tenantId,
+      appKey: rule.actionAppKey,
+      actionKey: rule.actionKey,
+      rawProps: resolvedInput,
+      source,
+      ruleId: rule.id
+    });
   }
 
   async handleWebhookTrigger(params: {
@@ -410,7 +414,7 @@ export class AutomationEngineService {
         const events = Array.isArray(emitted) ? emitted : [];
 
         for (const evt of events) {
-          await this.executeRuleAction(rule, asRecord(evt));
+          await this.executeRuleAction(rule, asRecord(evt), 'SCHEDULE');
           triggeredCount += 1;
         }
 

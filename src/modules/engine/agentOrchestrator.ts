@@ -44,6 +44,7 @@ import {
   selectRelevantSkills,
   type LoadedAgentSkill
 } from './skillsRegistry.js';
+import { executeUnifiedAction } from './unifiedExecutor.js';
 import {
   ensureEngineTablesOnce,
   universalIntegrations
@@ -1505,12 +1506,13 @@ function buildCoreTools(
           };
         }
 
-        const execResult = await universalIntegrations.executeAction(
-          ctx.tenantId,
-          resolved.appKey,
+        const execResult = await executeUnifiedAction({
+          tenantId: ctx.tenantId,
+          appKey: resolved.appKey,
           actionKey,
-          inputs
-        );
+          rawProps: inputs,
+          source: 'CHAT'
+        });
 
         if (isReadOnly) {
           return {
@@ -2268,12 +2270,13 @@ export class AgentOrchestrator {
         payload
       );
     } else {
-      result = await universalIntegrations.executeAction(
-        params.tenantId,
-        pending.appKey,
-        pending.actionKey,
-        payload
-      );
+      result = await executeUnifiedAction({
+        tenantId: params.tenantId,
+        appKey: pending.appKey,
+        actionKey: pending.actionKey,
+        rawProps: payload,
+        source: 'CHAT'
+      });
     }
 
     const ledgerResult = extractExecutionLedgerMetadata({

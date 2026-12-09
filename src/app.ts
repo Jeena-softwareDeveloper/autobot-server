@@ -29,6 +29,7 @@ import {
   integrationRoutes,
   mcpRoutes
 } from './modules/engine/engine.routes.js';
+import { diagnosticsRoutes } from './modules/engine/diagnostics.routes.js';
 import { knowledgeRoutes } from './modules/tenants/knowledge.routes.js';
 import { tenantSkillsRoutes } from './modules/tenants/skills.routes.js';
 import {
@@ -218,6 +219,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(jeenuRoutes, { prefix: '/api/v1/jeenu' });
   await app.register(integrationRoutes, { prefix: '/api/v1/integrations' });
   await app.register(automationRoutes, { prefix: '/api/v1/automations' });
+  await app.register(diagnosticsRoutes, { prefix: '/api/v1/diagnostics' });
   await app.register(mcpRoutes, { prefix: '/api/v1/mcp' });
   await app.register(adminIntegrationRoutes, { prefix: '/api/v1/admin/integrations' });
   await app.register(activitiesRoutes, { prefix: '/api/v1/activities' });

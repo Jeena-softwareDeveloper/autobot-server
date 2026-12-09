@@ -5,6 +5,7 @@ import { AppError } from '../../utils/appError.js';
 import { formatPaiseToInr } from '../../utils/upi.js';
 import { getCompiledPieceMeta, type CompiledActionMeta } from './compiledPieceLoader.js';
 import { searchSkills } from './skillsRegistry.js';
+import { executeUnifiedAction } from './unifiedExecutor.js';
 import { ensureEngineTablesOnce, universalIntegrations } from './universalIntegrations.js';
 
 export interface AppLiveDashboardItem {
@@ -1028,7 +1029,13 @@ export class AppLiveDashboardService {
       const settled = await Promise.allSettled(
         chosenActions.slice(0, 2).map(async ({ candidate, inputs }) => {
           const out = await Promise.race([
-            universalIntegrations.executeAction(tenantId, catalogEntry.appKey, candidate.key, inputs),
+            executeUnifiedAction({
+              tenantId,
+              appKey: catalogEntry.appKey,
+              actionKey: candidate.key,
+              rawProps: inputs,
+              source: 'DASHBOARD'
+            }),
             new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000))
           ]);
           if (out && typeof out === 'object') {
