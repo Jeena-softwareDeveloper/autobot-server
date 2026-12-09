@@ -90,6 +90,7 @@ export interface MetaCampaignSummary {
   status: string;
   effectiveStatus: string | null;
   dailyBudgetMinor: string | null;
+  lifetimeBudgetMinor: string | null;
   createdTime: string | null;
 }
 
@@ -934,7 +935,7 @@ export class MetaAdsService {
     }
 
     const res = await fetch(
-      `https://graph.facebook.com/${META_GRAPH_VERSION}/${encodeURIComponent(ctx.adAccountId)}/campaigns?fields=id,name,objective,status,effective_status,daily_budget,created_time&limit=10&access_token=${encodeURIComponent(ctx.accessToken)}`,
+      `https://graph.facebook.com/${META_GRAPH_VERSION}/${encodeURIComponent(ctx.adAccountId)}/campaigns?fields=id,name,objective,status,effective_status,daily_budget,lifetime_budget,created_time&limit=25&access_token=${encodeURIComponent(ctx.accessToken)}`,
       { method: 'GET', signal: AbortSignal.timeout(10000) }
     );
 
@@ -954,6 +955,7 @@ export class MetaAdsService {
         status?: string;
         effective_status?: string;
         daily_budget?: string;
+        lifetime_budget?: string;
         created_time?: string;
       }>;
     };
@@ -968,6 +970,7 @@ export class MetaAdsService {
         status: item.status ?? 'PAUSED',
         effectiveStatus: item.effective_status ?? null,
         dailyBudgetMinor: item.daily_budget ?? null,
+        lifetimeBudgetMinor: item.lifetime_budget ?? null,
         createdTime: item.created_time ?? null
       }))
     };

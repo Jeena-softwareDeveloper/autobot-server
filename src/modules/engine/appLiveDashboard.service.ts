@@ -6,6 +6,21 @@ import { metaAdsService } from '../tenants/metaAds.service.js';
 import { getCompiledPieceMeta } from './compiledPieceLoader.js';
 import { ensureEngineTablesOnce, universalIntegrations } from './universalIntegrations.js';
 
+export interface AppLiveDashboardItem {
+  id: string;
+  title: string;
+  subtitle?: string;
+  statusBadge?: string;
+  statusTone?: 'success' | 'warning' | 'muted';
+  createdByJeenu?: boolean;
+  metrics?: Array<{ label: string; value: string }>;
+  toggleAction?: {
+    actionKey: string;
+    targetId: string;
+    currentState: 'ACTIVE' | 'PAUSED';
+  };
+}
+
 export interface AppLiveDashboardPayload {
   appKey: string;
   displayName: string;
@@ -24,19 +39,7 @@ export interface AppLiveDashboardPayload {
     id: string;
     title: string;
     emptyText: string;
-    items: Array<{
-      id: string;
-      title: string;
-      subtitle?: string;
-      statusBadge?: string;
-      statusTone?: 'success' | 'warning' | 'muted';
-      metrics?: Array<{ label: string; value: string }>;
-      toggleAction?: {
-        actionKey: string;
-        targetId: string;
-        currentState: 'ACTIVE' | 'PAUSED';
-      };
-    }>;
+    items: AppLiveDashboardItem[];
   }>;
   recentExecutions: Array<{
     id: string;
@@ -49,6 +52,36 @@ export interface AppLiveDashboardPayload {
     label: string;
     prompt: string;
   }>;
+}
+
+const MONETARY_FIELD_REGEX = /(balance|amount|budget|spend|revenue|credits|wallet|total|price|due)/i;
+
+function currencySymbolFor(currency?: string | null): string {
+  const code = (currency ?? 'INR').toUpperCase();
+  if (code === 'INR') return '₹';
+  if (code === 'USD') return '$';
+  if (code === 'EUR') return '€';
+  if (code === 'GBP') return '£';
+  return `${code} `;
+}
+
+function formatMoneyMajor(amount: number, currency?: string | null): string {
+  const sym = currencySymbolFor(currency);
+  if (!Number.isFinite(amount)) {
+    return `${sym}0`;
+  }
+  const rounded = Math.round(amount);
+  return `${sym}${rounded.toLocaleString('en-IN')}`;
+}
+
+function formatMoneyMinor(minorStr: string | number | null | undefined, currency?: string | null): string {
+  const sym = currencySymbolFor(currency);
+  const num = Number(minorStr);
+  if (!Number.isFinite(num) || num <= 0) {
+    return `${sym}0`;
+  }
+  const major = Math.round(num / 100);
+  return `${sym}${major.toLocaleString('en-IN')}`;
 }
 
 function summarizePayload(payload: unknown): string | undefined {
@@ -79,12 +112,134 @@ function extractArrayItems(raw: unknown): Array<Record<string, unknown>> {
   return [];
 }
 
-function formatBudgetMinorToInr(minorStr?: string | null): string {
-  const num = Number(minorStr);
-  if (!Number.isFinite(num) || num <= 0) {
-    return '₹0/day';
+function extractMonetaryMetrics(
+  source: unknown,
+  currency?: string | null,
+  maxItems = 3
+): Array<{ label: string; value: string; numericValue: number }> {
+  if (!source || typeof source !== 'object' || Array.isArray(source)) {
+    return [];
   }
-  return `₹${Math.round(num / 100)}/day`;
+
+  const found: Array<{ label: string; value: string; numericValue: number }> = [];
+  const seenLabels = new Set<string>();
+
+  const scan = (obj: Record<string, unknown>, depth: number): void => {
+    if (depth > 2 || found.length >= maxItems) return;
+    for (const [key, val] of Object.entries(obj)) {
+      if (found.length >= maxItems) break;
+      if (val === null || val === undefined) continue;
+
+      if (typeof val === 'number' || (typeof val === 'string' && /^-?\d+(\.\d+)?$/.test(val.trim()))) {
+        if (MONETARY_FIELD_REGEX.test(key) && !/id$|count$|limit$/i.test(key)) {
+          const num = Number(val);
+          if (!Number.isFinite(num)) continue;
+          const label = key
+            .replace(/[_-]+/g, ' ')
+            .replace(/([a-z])([A-Z])/g, '$1 $2')
+            .replace(/\b\w/g, (c) => c.toUpperCase())
+            .trim();
+          if (seenLabels.has(label.toLowerCase())) continue;
+          seenLabels.add(label.toLowerCase());
+
+          const isCredits = /credits/i.test(key);
+          const isMinor = /(paise|cents|minor)/i.test(key);
+          const majorVal = isMinor ? num / 100 : num;
+          const formatted = isCredits
+            ? majorVal.toLocaleString('en-IN')
+            : formatMoneyMajor(majorVal, currency);
+
+          found.push({ label, value: formatted, numericValue: majorVal });
+        }
+      } else if (typeof val === 'object' && !Array.isArray(val)) {
+        scan(val as Record<string, unknown>, depth + 1);
+      }
+    }
+  };
+
+  scan(source as Record<string, unknown>, 0);
+  return found;
+}
+
+function collectJeenuProvenance(
+  executedRows: Array<{ id: string; payloadJson: unknown; resultJson: unknown }>,
+  automationRows: Array<{ id: string; name: string }>
+): { ids: Set<string>; names: Set<string> } {
+  const ids = new Set<string>();
+  const names = new Set<string>();
+
+  for (const rule of automationRows) {
+    ids.add(rule.id.toLowerCase());
+    if (rule.name.trim()) {
+      names.add(rule.name.trim().toLowerCase());
+    }
+  }
+
+  const walk = (node: unknown, depth: number): void => {
+    if (depth > 4 || !node || typeof node !== 'object') return;
+    if (Array.isArray(node)) {
+      for (const el of node.slice(0, 20)) walk(el, depth + 1);
+      return;
+    }
+    const rec = node as Record<string, unknown>;
+    for (const idKey of [
+      'id',
+      'campaignId',
+      'campaign_id',
+      'adSetId',
+      'adset_id',
+      'adId',
+      'ad_id',
+      'spreadsheetId',
+      'spreadsheet_id',
+      'sheetId',
+      'messageId',
+      'message_id',
+      'orderId',
+      'recordId',
+      'threadId'
+    ]) {
+      const val = rec[idKey];
+      if (typeof val === 'string' && val.trim().length >= 3) {
+        ids.add(val.trim().toLowerCase());
+      }
+    }
+    for (const nameKey of ['name', 'title', 'campaignName', 'campaign_name', 'subject', 'label']) {
+      const val = rec[nameKey];
+      if (typeof val === 'string' && val.trim().length >= 3) {
+        names.add(val.trim().toLowerCase());
+      }
+    }
+    for (const nestedKey of ['data', 'draft', 'result', 'campaign', 'output']) {
+      if (rec[nestedKey]) walk(rec[nestedKey], depth + 1);
+    }
+  };
+
+  for (const row of executedRows) {
+    walk(row.payloadJson, 0);
+    walk(row.resultJson, 0);
+  }
+
+  return { ids, names };
+}
+
+function isCreatedByJeenu(
+  provenance: { ids: Set<string>; names: Set<string> },
+  id?: string | null,
+  name?: string | null
+): boolean {
+  if (id && provenance.ids.has(id.trim().toLowerCase())) {
+    return true;
+  }
+  const cleanName = (name ?? '').trim().toLowerCase();
+  if (!cleanName) return false;
+  if (provenance.names.has(cleanName)) return true;
+  for (const known of provenance.names) {
+    if (known.length >= 8 && (cleanName.includes(known) || known.includes(cleanName))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export class AppLiveDashboardService {
@@ -112,7 +267,7 @@ export class AppLiveDashboardService {
       ])
     );
 
-    const [pendingRows, automationRows] = await Promise.all([
+    const [pendingRows, executedRows, automationRows] = await Promise.all([
       prisma.pendingAgentAction.findMany({
         where: {
           tenantId,
@@ -120,6 +275,16 @@ export class AppLiveDashboardService {
         },
         orderBy: { createdAt: 'desc' },
         take: 15
+      }),
+      prisma.pendingAgentAction.findMany({
+        where: {
+          tenantId,
+          appKey: { in: appVariants },
+          status: 'EXECUTED'
+        },
+        orderBy: { resolvedAt: 'desc' },
+        take: 50,
+        select: { id: true, payloadJson: true, resultJson: true }
       }),
       prisma.automationRule.findMany({
         where: {
@@ -130,9 +295,11 @@ export class AppLiveDashboardService {
           ]
         },
         orderBy: { updatedAt: 'desc' },
-        take: 10
+        take: 15
       })
     ]);
+
+    const jeenuProvenance = collectJeenuProvenance(executedRows, automationRows);
 
     const recentExecutions: AppLiveDashboardPayload['recentExecutions'] = pendingRows.map((row) => ({
       id: row.id,
@@ -178,7 +345,7 @@ export class AppLiveDashboardService {
     const baseStatus: AppLiveDashboardPayload['status'] =
       catalogEntry.skillEnabled === false ? 'NEEDS_ATTENTION' : 'ACTIVE';
 
-    // Meta Ads Live Campaign & Ad Insights dashboard
+    // Meta Ads Live Campaign, Ad Sets Budget & Ad Account Insights dashboard
     if (reqCanonical === 'meta_ads') {
       const [campaignResult, metaLeadsCount, activeMetaLeads] = await Promise.all([
         metaAdsService.listCampaigns(tenantId).catch((err) => {
@@ -202,43 +369,171 @@ export class AppLiveDashboardService {
 
       const campaigns = campaignResult.campaigns;
       const activeCampaigns = campaigns.filter((c) => c.status === 'ACTIVE');
-      const totalDailyBudgetInr = activeCampaigns.reduce((sum, c) => {
-        const val = Number(c.dailyBudgetMinor);
-        return sum + (Number.isFinite(val) ? val / 100 : 0);
-      }, 0);
 
-      let todaySpendText = '₹0';
-      let todayClicksText = '0';
+      let accountCurrency = 'INR';
+      let accountBalanceMajor = 0;
+      let accountSpentMajor = 0;
+      let todaySpendMajor = 0;
+      let todayClicks = 0;
+      let todayReach = 0;
+
+      interface MetaAdSetNode {
+        id: string;
+        campaign_id?: string;
+        daily_budget?: string;
+        lifetime_budget?: string;
+        status?: string;
+      }
+      const adSetsByCampaign = new Map<string, MetaAdSetNode[]>();
+      const campaignSpendByCampaign = new Map<string, { spend: number; clicks: number; reach: number }>();
+
       if (campaignResult.adAccountId) {
         const creds = await universalIntegrations.getValidCredentials(tenantId, 'meta_ads');
         if (creds?.accessToken) {
-          try {
-            const insRes = await fetch(
-              `https://graph.facebook.com/v21.0/${encodeURIComponent(campaignResult.adAccountId)}/insights?fields=spend,impressions,clicks&date_preset=today&access_token=${encodeURIComponent(creds.accessToken)}`,
+          const tokenParam = `access_token=${encodeURIComponent(creds.accessToken)}`;
+          const acctIdEnc = encodeURIComponent(campaignResult.adAccountId);
+
+          const [acctRes, adSetsRes, todayInsRes, campInsRes] = await Promise.allSettled([
+            fetch(
+              `https://graph.facebook.com/v21.0/${acctIdEnc}?fields=balance,amount_spent,spend_cap,currency,name&${tokenParam}`,
               { method: 'GET', signal: AbortSignal.timeout(5000) }
-            );
-            if (insRes.ok) {
-              const insJson = (await insRes.json()) as {
-                data?: Array<{ spend?: string; clicks?: string; impressions?: string }>;
-              };
-              const first = insJson.data?.[0];
-              if (first?.spend) {
-                todaySpendText = `₹${Math.round(Number(first.spend) || 0)}`;
-              }
-              if (first?.clicks) {
-                todayClicksText = String(first.clicks);
-              }
+            ),
+            fetch(
+              `https://graph.facebook.com/v21.0/${acctIdEnc}/adsets?fields=id,name,campaign_id,daily_budget,lifetime_budget,status&limit=100&${tokenParam}`,
+              { method: 'GET', signal: AbortSignal.timeout(5000) }
+            ),
+            fetch(
+              `https://graph.facebook.com/v21.0/${acctIdEnc}/insights?fields=spend,reach,impressions,clicks&date_preset=today&${tokenParam}`,
+              { method: 'GET', signal: AbortSignal.timeout(5000) }
+            ),
+            fetch(
+              `https://graph.facebook.com/v21.0/${acctIdEnc}/insights?level=campaign&fields=campaign_id,spend,reach,clicks&date_preset=maximum&limit=50&${tokenParam}`,
+              { method: 'GET', signal: AbortSignal.timeout(5000) }
+            )
+          ]);
+
+          if (acctRes.status === 'fulfilled' && acctRes.value.ok) {
+            const acctJson = (await acctRes.value.json().catch(() => ({}))) as {
+              balance?: string;
+              amount_spent?: string;
+              currency?: string;
+            };
+            if (acctJson.currency) accountCurrency = acctJson.currency;
+            if (acctJson.balance) {
+              accountBalanceMajor = Math.round((Number(acctJson.balance) || 0) / 100);
             }
-          } catch {
-            // Optional insights timeout should never block campaign listing
+            if (acctJson.amount_spent) {
+              accountSpentMajor = Math.round((Number(acctJson.amount_spent) || 0) / 100);
+            }
+          }
+
+          if (adSetsRes.status === 'fulfilled' && adSetsRes.value.ok) {
+            const adSetsJson = (await adSetsRes.value.json().catch(() => ({}))) as {
+              data?: MetaAdSetNode[];
+            };
+            for (const adSet of adSetsJson.data ?? []) {
+              if (!adSet.campaign_id) continue;
+              const arr = adSetsByCampaign.get(adSet.campaign_id) ?? [];
+              arr.push(adSet);
+              adSetsByCampaign.set(adSet.campaign_id, arr);
+            }
+          }
+
+          if (todayInsRes.status === 'fulfilled' && todayInsRes.value.ok) {
+            const insJson = (await todayInsRes.value.json().catch(() => ({}))) as {
+              data?: Array<{ spend?: string; clicks?: string; reach?: string }>;
+            };
+            const first = insJson.data?.[0];
+            if (first?.spend) todaySpendMajor = Number(first.spend) || 0;
+            if (first?.clicks) todayClicks = Number(first.clicks) || 0;
+            if (first?.reach) todayReach = Number(first.reach) || 0;
+          }
+
+          if (campInsRes.status === 'fulfilled' && campInsRes.value.ok) {
+            const cInsJson = (await campInsRes.value.json().catch(() => ({}))) as {
+              data?: Array<{ campaign_id?: string; spend?: string; clicks?: string; reach?: string }>;
+            };
+            for (const row of cInsJson.data ?? []) {
+              if (!row.campaign_id) continue;
+              campaignSpendByCampaign.set(row.campaign_id, {
+                spend: Number(row.spend) || 0,
+                clicks: Number(row.clicks) || 0,
+                reach: Number(row.reach) || 0
+              });
+            }
           }
         }
       }
 
+      const resolveCampaignBudget = (c: (typeof campaigns)[number]): {
+        dailyInr: number;
+        lifetimeInr: number;
+        label: string;
+        sourceLabel: string;
+      } => {
+        const campDaily = (Number(c.dailyBudgetMinor) || 0) / 100;
+        const campLife = (Number(c.lifetimeBudgetMinor) || 0) / 100;
+        if (campDaily > 0) {
+          return {
+            dailyInr: campDaily,
+            lifetimeInr: campLife,
+            label: `${formatMoneyMajor(campDaily, accountCurrency)}/day`,
+            sourceLabel: 'Campaign daily'
+          };
+        }
+
+        const sets = adSetsByCampaign.get(c.id) ?? [];
+        const preferredSets =
+          c.status === 'ACTIVE' && sets.some((s) => s.status === 'ACTIVE')
+            ? sets.filter((s) => s.status === 'ACTIVE')
+            : sets;
+
+        const adSetDaily = preferredSets.reduce(
+          (sum, s) => sum + (Number(s.daily_budget) || 0) / 100,
+          0
+        );
+        if (adSetDaily > 0) {
+          return {
+            dailyInr: adSetDaily,
+            lifetimeInr: 0,
+            label: `${formatMoneyMajor(adSetDaily, accountCurrency)}/day`,
+            sourceLabel: `${preferredSets.length} ad set${preferredSets.length === 1 ? '' : 's'}`
+          };
+        }
+
+        const adSetLife = preferredSets.reduce(
+          (sum, s) => sum + (Number(s.lifetime_budget) || 0) / 100,
+          0
+        );
+        if (campLife > 0 || adSetLife > 0) {
+          const totalLife = campLife > 0 ? campLife : adSetLife;
+          return {
+            dailyInr: 0,
+            lifetimeInr: totalLife,
+            label: `${formatMoneyMajor(totalLife, accountCurrency)} lifetime`,
+            sourceLabel: 'Lifetime budget'
+          };
+        }
+
+        return {
+          dailyInr: 0,
+          lifetimeInr: 0,
+          label: 'Budget not set',
+          sourceLabel: 'No budget'
+        };
+      };
+
+      const totalActiveDailyBudget = activeCampaigns.reduce(
+        (sum, c) => sum + resolveCampaignBudget(c).dailyInr,
+        0
+      );
+
       const statusSummary =
         campaigns.length > 0
-          ? `${activeCampaigns.length} Live · ${campaigns.length} Total Campaigns · ₹${Math.round(totalDailyBudgetInr)}/day active budget`
+          ? `${activeCampaigns.length} Live · ${campaigns.length} Campaigns · ${formatMoneyMajor(totalActiveDailyBudget, accountCurrency)}/day active`
           : 'Connected · Ready to launch your first Meta Ad campaign';
+
+      const sym = currencySymbolFor(accountCurrency);
 
       return {
         appKey: catalogEntry.appKey,
@@ -250,28 +545,34 @@ export class AppLiveDashboardService {
         syncedAt,
         kpis: [
           {
+            label: 'Active Daily Budget',
+            value: `${formatMoneyMajor(totalActiveDailyBudget, accountCurrency)}/d`,
+            subtext: `${activeCampaigns.length} live of ${campaigns.length} total`,
+            tone: totalActiveDailyBudget > 0 ? 'success' : 'default'
+          },
+          {
+            label: 'Total Spend',
+            value:
+              accountSpentMajor > 0
+                ? formatMoneyMajor(accountSpentMajor, accountCurrency)
+                : formatMoneyMajor(todaySpendMajor, accountCurrency),
+            subtext:
+              accountBalanceMajor > 0
+                ? `Bal: ${sym}${accountBalanceMajor.toLocaleString('en-IN')}`
+                : `Today: ${formatMoneyMajor(todaySpendMajor, accountCurrency)}`,
+            tone: 'default'
+          },
+          {
             label: 'Live Campaigns',
             value: String(activeCampaigns.length),
-            subtext: `${campaigns.length} total`,
+            subtext: campaignResult.adAccountId ?? 'Meta Ad Account',
             tone: activeCampaigns.length > 0 ? 'success' : 'default'
           },
           {
-            label: 'Today Spend',
-            value: todaySpendText,
-            subtext: `${todayClicksText} clicks`,
-            tone: 'default'
-          },
-          {
-            label: 'Active Budget',
-            value: `₹${Math.round(totalDailyBudgetInr)}/d`,
-            subtext: campaignResult.adAccountId ?? 'Ad Account',
-            tone: 'default'
-          },
-          {
-            label: 'Meta Leads',
-            value: String(metaLeadsCount),
-            subtext: `${activeMetaLeads} hot`,
-            tone: metaLeadsCount > 0 ? 'success' : 'default'
+            label: 'Reach / Clicks',
+            value: todayReach > 0 ? todayReach.toLocaleString('en-IN') : String(todayClicks),
+            subtext: `${todayClicks} clicks · ${metaLeadsCount} leads (${activeMetaLeads} hot)`,
+            tone: todayReach > 0 || metaLeadsCount > 0 ? 'success' : 'default'
           }
         ],
         sections: [
@@ -281,16 +582,34 @@ export class AppLiveDashboardService {
             emptyText: 'No Meta Ad campaigns found yet. Tap "Launch New Meta Ad" or Ask AI below.',
             items: campaigns.map((c) => {
               const state: 'ACTIVE' | 'PAUSED' = c.status === 'ACTIVE' ? 'ACTIVE' : 'PAUSED';
+              const budgetInfo = resolveCampaignBudget(c);
+              const campInsights = campaignSpendByCampaign.get(c.id);
+              const objLabel = c.objective ? c.objective.replace(/^OUTCOME_/, '') : 'CAMPAIGN';
+              const spentLabel = campInsights
+                ? formatMoneyMajor(campInsights.spend, accountCurrency)
+                : `${sym}0`;
+
+              const metrics: Array<{ label: string; value: string }> = [
+                { label: 'Budget', value: budgetInfo.label },
+                { label: 'Spent', value: spentLabel }
+              ];
+              if (campInsights && (campInsights.clicks > 0 || campInsights.reach > 0)) {
+                metrics.push({
+                  label: 'Clicks / Reach',
+                  value: `${campInsights.clicks} / ${campInsights.reach.toLocaleString('en-IN')}`
+                });
+              } else {
+                metrics.push({ label: 'ID', value: `...${c.id.slice(-6)}` });
+              }
+
               return {
                 id: c.id,
                 title: c.name,
-                subtitle: `${c.objective ? c.objective.replace(/^OUTCOME_/, '') : 'CAMPAIGN'} · ${formatBudgetMinorToInr(c.dailyBudgetMinor)}`,
+                subtitle: `${objLabel} · ${budgetInfo.label}`,
                 statusBadge: c.effectiveStatus ?? state,
                 statusTone: state === 'ACTIVE' ? 'success' : 'warning',
-                metrics: [
-                  { label: 'Budget', value: formatBudgetMinorToInr(c.dailyBudgetMinor) },
-                  { label: 'ID', value: `...${c.id.slice(-6)}` }
-                ],
+                createdByJeenu: isCreatedByJeenu(jeenuProvenance, c.id, c.name),
+                metrics,
                 toggleAction: {
                   actionKey: 'toggle_campaign_status',
                   targetId: c.id,
@@ -374,7 +693,8 @@ export class AppLiveDashboardService {
               title: c.lead.contactName,
               subtitle: c.lastMessagePreview ?? c.lead.contactPhone,
               statusBadge: c.unreadCount > 0 ? `${c.unreadCount} unread` : c.lead.status,
-              statusTone: c.unreadCount > 0 ? 'warning' : 'success'
+              statusTone: c.unreadCount > 0 ? 'warning' : 'success',
+              createdByJeenu: isCreatedByJeenu(jeenuProvenance, c.id, c.lead.contactName)
             }))
           },
           {
@@ -386,7 +706,8 @@ export class AppLiveDashboardService {
               title: rule.name,
               subtitle: `${rule.triggerAppKey}.${rule.triggerKey} → ${rule.actionAppKey}.${rule.actionKey}`,
               statusBadge: rule.isActive ? `Active (${rule.runCount} runs)` : 'Paused',
-              statusTone: rule.isActive ? 'success' : 'muted'
+              statusTone: rule.isActive ? 'success' : 'muted',
+              createdByJeenu: true
             }))
           }
         ],
@@ -401,9 +722,10 @@ export class AppLiveDashboardService {
 
     // Universal compiled-piece live dashboard for ALL remaining 775+ apps
     const compiledMeta = getCompiledPieceMeta(catalogEntry.appKey);
-    const liveItems: AppLiveDashboardPayload['sections'][number]['items'] = [];
+    const liveItems: AppLiveDashboardItem[] = [];
+    let extractedKpiMonetary: Array<{ label: string; value: string }> = [];
 
-    // Probe a safe zero-required-prop read action if available (e.g. list_managed_pages, list_orders)
+    // Probe a safe zero-required-prop read action if available (e.g. list_managed_pages, list_orders, get_balance)
     if (compiledMeta) {
       const safeReadAction = compiledMeta.actions.find((a) => {
         if (!/^(list|get|fetch)[_-]/i.test(a.key)) {
@@ -421,6 +743,11 @@ export class AppLiveDashboardService {
             universalIntegrations.executeAction(tenantId, catalogEntry.appKey, safeReadAction.key, {}),
             new Promise<null>((resolve) => setTimeout(() => resolve(null), 5000))
           ]);
+          const topMonetary = extractMonetaryMetrics(probeRes, 'INR', 2);
+          if (topMonetary.length > 0) {
+            extractedKpiMonetary = topMonetary.map((m) => ({ label: m.label, value: m.value }));
+          }
+
           const rows = extractArrayItems(probeRes).slice(0, 12);
           for (let i = 0; i < rows.length; i += 1) {
             const row = rows[i]!;
@@ -435,11 +762,19 @@ export class AppLiveDashboardService {
                 : typeof row['media_type'] === 'string'
                   ? row['media_type']
                   : undefined;
+            const rowCurrency = typeof row['currency'] === 'string' ? row['currency'] : 'INR';
+            const rowMonetary = extractMonetaryMetrics(row, rowCurrency, 2).map((m) => ({
+              label: m.label,
+              value: m.value
+            }));
+
             liveItems.push({
               id,
               title,
+              createdByJeenu: isCreatedByJeenu(jeenuProvenance, id, title),
               ...(subtitle ? { subtitle } : {}),
-              ...(statusVal ? { statusBadge: statusVal, statusTone: 'muted' } : {})
+              ...(statusVal ? { statusBadge: statusVal, statusTone: 'muted' } : {}),
+              ...(rowMonetary.length > 0 ? { metrics: rowMonetary } : {})
             });
           }
         } catch (err) {
@@ -447,6 +782,20 @@ export class AppLiveDashboardService {
             { err, appKey: catalogEntry.appKey, actionKey: safeReadAction.key },
             'Optional universal live probe skipped'
           );
+        }
+      }
+    }
+
+    // Fallback monetary inspection from latest executed action logs
+    if (extractedKpiMonetary.length === 0) {
+      for (const ex of executedRows) {
+        const fromExec = [
+          ...extractMonetaryMetrics(ex.resultJson, 'INR', 2),
+          ...extractMonetaryMetrics(ex.payloadJson, 'INR', 2)
+        ];
+        if (fromExec.length > 0) {
+          extractedKpiMonetary = fromExec.slice(0, 2).map((m) => ({ label: m.label, value: m.value }));
+          break;
         }
       }
     }
@@ -480,12 +829,12 @@ export class AppLiveDashboardService {
           title: rule.name,
           subtitle: `${rule.triggerAppKey}.${rule.triggerKey} → ${rule.actionAppKey}.${rule.actionKey}`,
           statusBadge: rule.isActive ? `Active (${rule.runCount} runs)` : 'Paused',
-          statusTone: rule.isActive ? 'success' : 'muted'
+          statusTone: rule.isActive ? 'success' : 'muted',
+          createdByJeenu: true
         }))
       }
     ];
 
-    // Special hint metric for billing/payments if UPI / Razorpay / Stripe
     const kpis: AppLiveDashboardPayload['kpis'] = [
       {
         label: 'Connection',
@@ -493,16 +842,28 @@ export class AppLiveDashboardService {
         subtext: catalogEntry.accountLabel ?? undefined,
         tone: baseStatus === 'ACTIVE' ? 'success' : 'warning'
       },
-      {
-        label: 'Actions Run',
-        value: String(recentExecutions.length),
-        subtext: `${pendingRows.filter((p) => p.status === 'PENDING').length} pending`
-      },
-      {
-        label: '24/7 Rules',
-        value: String(activeRules),
-        subtext: `${totalRuns} total runs`
-      },
+      extractedKpiMonetary[0]
+        ? {
+            label: extractedKpiMonetary[0].label,
+            value: extractedKpiMonetary[0].value,
+            tone: 'success'
+          }
+        : {
+            label: 'Actions Run',
+            value: String(recentExecutions.length),
+            subtext: `${pendingRows.filter((p) => p.status === 'PENDING').length} pending`
+          },
+      extractedKpiMonetary[1]
+        ? {
+            label: extractedKpiMonetary[1].label,
+            value: extractedKpiMonetary[1].value,
+            tone: 'default'
+          }
+        : {
+            label: '24/7 Rules',
+            value: String(activeRules),
+            subtext: `${totalRuns} total runs`
+          },
       {
         label: 'Capabilities',
         value: String(catalogEntry.actions.length),

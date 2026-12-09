@@ -49,7 +49,7 @@ import {
   universalIntegrations
 } from './universalIntegrations.js';
 
-const MAX_AGENT_STEPS = 10;
+const MAX_AGENT_STEPS = 7;
 
 export interface OrchestratorRunInput {
   tenantId: string;
@@ -284,9 +284,9 @@ function summarizeCompiledProps(props: Record<string, CompiledPropMeta>) {
       ...(prop.defaultValue !== undefined ? { defaultValue: prop.defaultValue } : {}),
       ...(Array.isArray(prop.options) && prop.options.length > 0
         ? {
-            optionsCount: prop.options.length,
-            options: prop.options.slice(0, 15)
-          }
+          optionsCount: prop.options.length,
+          options: prop.options.slice(0, 15)
+        }
         : {})
     };
   }
@@ -779,10 +779,10 @@ function buildCoreTools(
             tenantId: ctx.tenantId,
             ...(words.length > 0
               ? {
-                  OR: words.map((w) => ({
-                    content: { contains: w, mode: 'insensitive' as const }
-                  }))
-                }
+                OR: words.map((w) => ({
+                  content: { contains: w, mode: 'insensitive' as const }
+                }))
+              }
               : {})
           },
           take: 4,
@@ -1013,17 +1013,17 @@ function buildCoreTools(
 
         const exactEntry = normalizedKey
           ? catalogByKey.get(normalizedKey) ??
-            catalogByKey.get(rawKey.replace(/_/g, '-')) ??
-            catalog.find((c) => c.displayName.toLowerCase() === rawKeyInput.toLowerCase())
+          catalogByKey.get(rawKey.replace(/_/g, '-')) ??
+          catalog.find((c) => c.displayName.toLowerCase() === rawKeyInput.toLowerCase())
           : undefined;
 
         const userMsgLower = userMessage.toLowerCase();
         const explicitAppMentioned = Boolean(
           exactEntry &&
-            !rawSearchInput &&
-            (userMsgLower.includes(exactEntry.appKey.toLowerCase()) ||
-              userMsgLower.includes(exactEntry.appKey.toLowerCase().replace(/-/g, ' ')) ||
-              userMsgLower.includes(exactEntry.displayName.toLowerCase()))
+          !rawSearchInput &&
+          (userMsgLower.includes(exactEntry.appKey.toLowerCase()) ||
+            userMsgLower.includes(exactEntry.appKey.toLowerCase().replace(/-/g, ' ')) ||
+            userMsgLower.includes(exactEntry.displayName.toLowerCase()))
         );
 
         if (explicitAppMentioned && exactEntry) {
@@ -1084,14 +1084,14 @@ function buildCoreTools(
         const alternatives =
           resolvedList.length > 1
             ? resolvedList.map((m) => ({
-                appKey: m.appKey,
-                displayName: m.displayName,
-                description: m.description || `${m.displayName} (${m.category})`,
-                category: m.category,
-                authType: m.authType,
-                hasPlatformCredentials: m.hasPlatformCredentials,
-                connected: m.connected
-              }))
+              appKey: m.appKey,
+              displayName: m.displayName,
+              description: m.description || `${m.displayName} (${m.category})`,
+              category: m.category,
+              authType: m.authType,
+              hasPlatformCredentials: m.hasPlatformCredentials,
+              connected: m.connected
+            }))
             : undefined;
 
         return {
@@ -1362,7 +1362,7 @@ function buildCoreTools(
           (c) =>
             c.appKey.toLowerCase() === resolved.appKey.toLowerCase() ||
             c.appKey.toLowerCase().replace(/-/g, '_') ===
-              resolved.appKey.toLowerCase().replace(/-/g, '_')
+            resolved.appKey.toLowerCase().replace(/-/g, '_')
         );
 
         if (authRequired && !catalogEntry?.connected) {
@@ -1640,8 +1640,7 @@ export class AgentOrchestrator {
       `Available Marketing & Business Skills (<available_skills>, Phase 1 catalog of ${businessSkillsCatalog.length} curated skills):`,
       ...businessSkillsCatalog.map(
         (s) =>
-          `- ${s.key} (${s.category}): ${s.description}${
-            s.resources.length > 0 ? ` [resources: ${s.resources.join(', ')}]` : ''
+          `- ${s.key} (${s.category}): ${s.description}${s.resources.length > 0 ? ` [resources: ${s.resources.join(', ')}]` : ''
           }`
       )
     ].join('\n');
@@ -1649,8 +1648,7 @@ export class AgentOrchestrator {
     const injectedPlaybooks = activeSkills
       .map(
         (s) =>
-          `### Matched Skill Preview: ${s.name} (key: ${s.key}${
-            s.resources.length > 0 ? `, resources: ${s.resources.join(', ')}` : ''
+          `### Matched Skill Preview: ${s.name} (key: ${s.key}${s.resources.length > 0 ? `, resources: ${s.resources.join(', ')}` : ''
           })\n${s.content.slice(0, 2600)}`
       )
       .join('\n\n');
@@ -1663,11 +1661,11 @@ export class AgentOrchestrator {
     const tenantSkillsSummary =
       context.enabledSkills.length > 0
         ? [
-            'Tenant Custom Skills:',
-            ...context.enabledSkills
-              .filter((s) => Boolean(s.customPrompt))
-              .map((s) => `- ${s.skillKey}: ${s.customPrompt}`)
-          ].join('\n')
+          'Tenant Custom Skills:',
+          ...context.enabledSkills
+            .filter((s) => Boolean(s.customPrompt))
+            .map((s) => `- ${s.skillKey}: ${s.customPrompt}`)
+        ].join('\n')
         : '';
 
     const systemPrompt = [
@@ -1687,7 +1685,8 @@ export class AgentOrchestrator {
       '- UNIVERSAL 777+ APP SCHEMA DISCOVERY: Never guess app keys, action keys, or input fields. Always discover apps via `search_apps`, inspect exact schemas (`actions`, `triggers`, `props`, `required`) via `get_app_actions(appKey)`, and resolve live dynamic dropdowns via `resolve_action_options` when an app has `DROPDOWN` inputs (like spreadsheet IDs, Slack channels, pages, labels).',
       '- INTEGRATIONS CHECK: If the required external app is NOT CONNECTED, call `discover_app_integration` FIRST (pass `searchQuery` when multiple providers exist like "payment gateway" or "calling agent", or exact `appKey`).',
       '- DYNAMIC QUESTION FORMS (`ask_user_questions`): Collect ONLY missing required inputs (never re-ask details already given in context or chat history) using appropriate field types (`choice`, `multi_choice`, `date`, `media` [image/video/file -> returns fileId + url], `number`, `text`). For multi-stage playbooks (like Campaign + Audience -> Media + CTA + Schedule), continue smoothly when `[Submitted Answers · ...]` arrives.',
-      '- SINGLE UNIVERSAL EXECUTOR (`execute_app_action` / `create_automation_rule`): Pass exact `appKey`, `actionKey`, and `inputs` matching `get_app_actions` schema. Default `launchMode="preview"` so mutating actions render an Action Preview Card for user approval; set `launchMode="direct"` ONLY when the user explicitly asked for direct/immediate execution. For scheduled/recurring requests ("every Monday", "daily at 9am"), inspect `schedule` triggers + target app action and call `create_automation_rule` (or `ask_user_questions` if message/inputs are missing).',
+      '- SINGLE UNIVERSAL EXECUTOR (`execute_app_action` / `create_automation_rule`): Pass exact `appKey`, `actionKey`, and `inputs` matching `get_app_actions` schema. Default `launchMode="preview"` so mutating actions render an Action Preview Card for user approval; set `launchMode="direct"` ONLY when the user explicitly asked for direct/immediate execution.',
+      '- ANALYZE CONNECTED APP / TASK (`[Analyze Connected App / Task]`): Whenever the user message starts with or asks to analyze any connected app or specific item/task across all 778 integrations, you MUST dynamically call `search_skills` -> `load_skill` (and `read_skill_resource` when relevant) for that domain, optionally inspect deeper live state via `get_app_actions` + read-only `execute_app_action`, and respond with a crisp, actionable diagnosis structured around: (1) Current Status (Enna poitu iruku — live metrics, budget/spend pacing, or execution health) and (2) Recommended Changes (Ena ena mathanum — concrete targeting, budget, creative/CTA, schedule, or error fixes), plus immediately render a 1-tap `ask_user_questions` (`GUIDED_QUESTIONS`) or `execute_app_action` (`ACTION_PREVIEW`) widget ready to apply the recommended improvement.',
       '- If user simply greets ("hi", "hello", "vanakkam", "help", "menu"), offer concise helpful greeting or call `suggest_growth_action_ideas` if asking how to grow.',
       '- Formatting rule: NEVER output raw Markdown syntax such as **bold**, ### headings, or emoji bullet lists. Write clean plain sentences without asterisks.',
       languageDirective,
@@ -1919,8 +1918,8 @@ export class AgentOrchestrator {
 
     const payload =
       pending.payloadJson &&
-      typeof pending.payloadJson === 'object' &&
-      !Array.isArray(pending.payloadJson)
+        typeof pending.payloadJson === 'object' &&
+        !Array.isArray(pending.payloadJson)
         ? (pending.payloadJson as Record<string, unknown>)
         : {};
 
