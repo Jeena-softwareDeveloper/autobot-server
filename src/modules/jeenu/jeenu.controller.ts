@@ -81,6 +81,15 @@ export class JeenuController {
     const result = await jeenuService.approveAction(tenantId, profileId, body);
     return sendSuccess(reply, result, 200);
   }
+
+  async tasksHub(request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply> {
+    const tenantId = request.tenant?.tenantId;
+    if (!tenantId) {
+      throw AppError.forbidden('Tenant context required', 'TENANT_CONTEXT_REQUIRED');
+    }
+    const result = await jeenuService.getTasksHub(tenantId);
+    return sendSuccess(reply, result, 200);
+  }
 }
 
 export const jeenuController = new JeenuController();

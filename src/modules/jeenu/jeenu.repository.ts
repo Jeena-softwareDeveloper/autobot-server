@@ -714,6 +714,32 @@ export class JeenuRepository {
     });
     return deleted.count > 0;
   }
+
+  async getTasksHubData(tenantId: string) {
+    const [pendingRows, ruleRows, historyRows] = await Promise.all([
+      prisma.pendingAgentAction.findMany({
+        where: { tenantId, status: 'PENDING' },
+        orderBy: { createdAt: 'desc' },
+        take: 25
+      }),
+      prisma.automationRule.findMany({
+        where: { tenantId },
+        orderBy: { updatedAt: 'desc' },
+        take: 30
+      }),
+      prisma.pendingAgentAction.findMany({
+        where: { tenantId, status: { in: ['EXECUTED', 'REJECTED'] } },
+        orderBy: [{ resolvedAt: 'desc' }, { createdAt: 'desc' }],
+        take: 30
+      })
+    ]);
+
+    return {
+      pendingRows,
+      ruleRows,
+      historyRows
+    };
+  }
 }
 
 export const jeenuRepository = new JeenuRepository();

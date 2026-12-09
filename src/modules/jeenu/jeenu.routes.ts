@@ -22,6 +22,11 @@ export async function jeenuRoutes(app: FastifyInstance): Promise<void> {
     );
 
     authenticatedApp.get(
+      '/tasks-hub',
+      jeenuController.tasksHub.bind(jeenuController)
+    );
+
+    authenticatedApp.get(
       '/history',
       {
         preHandler: [validateRequest({ query: jeenuHistoryQuerySchema })]

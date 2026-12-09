@@ -448,7 +448,7 @@ export class UniversalIntegrationsService {
       const effectiveClientId = row?.clientId?.trim() || fallback.clientId;
       const hasClientSecret = Boolean(
         (row?.clientSecretEncrypted && row.clientSecretEncrypted.trim().length > 0) ||
-          fallback.clientSecret
+        fallback.clientSecret
       );
 
       return {
@@ -838,7 +838,7 @@ export class UniversalIntegrationsService {
         piece.authType !== 'OAUTH2' ||
         Boolean(
           (providerCfg?.clientId || fallback.clientId) &&
-            (providerCfg?.clientSecretEncrypted || fallback.clientSecret)
+          (providerCfg?.clientSecretEncrypted || fallback.clientSecret)
         );
 
       const vaultRow =
@@ -848,8 +848,8 @@ export class UniversalIntegrationsService {
       const connected = vaultRow?.status === OAuthStatus.CONNECTED;
       const vaultMeta =
         vaultRow?.metadataJson &&
-        typeof vaultRow.metadataJson === 'object' &&
-        !Array.isArray(vaultRow.metadataJson)
+          typeof vaultRow.metadataJson === 'object' &&
+          !Array.isArray(vaultRow.metadataJson)
           ? (vaultRow.metadataJson as Record<string, unknown>)
           : {};
       const skillEnabled = connected ? vaultMeta['skillEnabled'] !== false : false;
@@ -1535,8 +1535,8 @@ export class UniversalIntegrationsService {
 
     const existingMeta =
       row.metadataJson &&
-      typeof row.metadataJson === 'object' &&
-      !Array.isArray(row.metadataJson)
+        typeof row.metadataJson === 'object' &&
+        !Array.isArray(row.metadataJson)
         ? (row.metadataJson as Record<string, unknown>)
         : {};
 

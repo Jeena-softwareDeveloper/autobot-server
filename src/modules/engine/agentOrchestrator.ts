@@ -58,10 +58,13 @@ export interface OrchestratorRunInput {
   history: Array<{ role: 'user' | 'assistant'; text: string }>;
 }
 
+export type InvalidateScreenTarget = 'LIVE_ACTIVITIES' | 'MONEY' | 'LEADS' | 'TASKS_HUB';
+
 export interface OrchestratorRunResult {
   replyText: string;
   intent: string;
   uiWidget: AgentUiWidget | null;
+  invalidateScreens: InvalidateScreenTarget[];
 }
 
 const actionIdeasSchema = z.object({
@@ -86,6 +89,141 @@ export interface ComposerQuickActionDto {
   iconKind: 'ads' | 'dot' | 'spark';
 }
 
+function extractExecutionLedgerMetadata(params: {
+  appKey: string;
+  actionKey: string;
+  inputs?: Record<string, unknown>;
+  rawResult?: Record<string, unknown> | null;
+}): Record<string, unknown> {
+  const result = params.rawResult ?? {};
+  const found: {
+    resourceId?: string;
+    campaignId?: string;
+    adSetId?: string;
+    adId?: string;
+    messageId?: string;
+    spreadsheetId?: string;
+    externalUrl?: string;
+  } = {};
+
+  const pickString = (rec: Record<string, unknown>, keys: string[]): string | undefined => {
+    for (const k of keys) {
+      const v = rec[k];
+      if (typeof v === 'string' && v.trim()) {
+        return v.trim();
+      }
+    }
+    return undefined;
+  };
+
+  const scan = (node: unknown, depth: number): void => {
+    if (depth > 3 || !node || typeof node !== 'object') return;
+    if (Array.isArray(node)) {
+      if (node.length > 0 && node[0] && typeof node[0] === 'object') {
+        scan(node[0], depth + 1);
+      }
+      return;
+    }
+    const rec = node as Record<string, unknown>;
+    if (!found.campaignId) found.campaignId = pickString(rec, ['campaignId', 'campaign_id']);
+    if (!found.adSetId) found.adSetId = pickString(rec, ['adSetId', 'adset_id']);
+    if (!found.adId) found.adId = pickString(rec, ['adId', 'ad_id']);
+    if (!found.messageId) found.messageId = pickString(rec, ['messageId', 'message_id', 'wamid']);
+    if (!found.spreadsheetId) {
+      found.spreadsheetId = pickString(rec, ['spreadsheetId', 'spreadsheet_id', 'sheetId']);
+    }
+    if (!found.externalUrl) {
+      found.externalUrl = pickString(rec, ['adsManagerUrl', 'spreadsheetUrl', 'externalUrl', 'url', 'link']);
+    }
+    if (!found.resourceId) {
+      found.resourceId = pickString(rec, [
+        'resourceId',
+        'campaignId',
+        'campaign_id',
+        'spreadsheetId',
+        'spreadsheet_id',
+        'messageId',
+        'message_id',
+        'orderId',
+        'recordId',
+        'invoiceId',
+        'leadId',
+        'id'
+      ]);
+    }
+    for (const nestedKey of ['data', 'result', 'campaign', 'output', 'draft']) {
+      if (rec[nestedKey]) scan(rec[nestedKey], depth + 1);
+    }
+  };
+
+  scan(result, 0);
+  if (params.inputs) {
+    scan(params.inputs, 1);
+  }
+
+  const inputPairs = Object.entries(params.inputs ?? {})
+    .filter(([k, v]) => v !== null && v !== undefined && v !== '' && !/secret|token|password|key/i.test(k))
+    .slice(0, 4)
+    .map(([k, v]) => `${k}=${typeof v === 'object' ? JSON.stringify(v) : String(v)}`);
+
+  const ledger: Record<string, unknown> = {
+    appKey: params.appKey,
+    actionKey: params.actionKey,
+    inputsSummary: inputPairs.join(', ').slice(0, 180)
+  };
+  if (found.resourceId) ledger['resourceId'] = found.resourceId;
+  if (found.campaignId) ledger['campaignId'] = found.campaignId;
+  if (found.adSetId) ledger['adSetId'] = found.adSetId;
+  if (found.adId) ledger['adId'] = found.adId;
+  if (found.messageId) ledger['messageId'] = found.messageId;
+  if (found.spreadsheetId) ledger['spreadsheetId'] = found.spreadsheetId;
+  if (found.externalUrl) ledger['externalUrl'] = found.externalUrl;
+
+  for (const primKey of ['status', 'mode', 'note', 'name', 'title', 'adsManagerUrl', 'url', 'spreadsheetUrl']) {
+    const val = result[primKey];
+    if (typeof val === 'string' || typeof val === 'boolean' || typeof val === 'number') {
+      ledger[primKey] = val;
+    }
+  }
+  return ledger;
+}
+
+function deriveInvalidateScreens(params: {
+  tools: string[];
+  touchedApps?: string[];
+  isMutation?: boolean;
+}): InvalidateScreenTarget[] {
+  const targets = new Set<InvalidateScreenTarget>();
+  const allApps = (params.touchedApps ?? []).join(' ').toLowerCase();
+
+  for (const t of params.tools) {
+    if (
+      ['execute_app_action', 'create_automation_rule', 'approve_action'].includes(t) ||
+      params.isMutation
+    ) {
+      targets.add('LIVE_ACTIVITIES');
+      targets.add('TASKS_HUB');
+    }
+    if (['draft_gst_invoice', 'list_overdue_dues'].includes(t)) {
+      targets.add('MONEY');
+      targets.add('LIVE_ACTIVITIES');
+    }
+    if (['discover_local_leads', 'capture_lead_phone', 'list_hot_leads'].includes(t)) {
+      targets.add('LEADS');
+      targets.add('LIVE_ACTIVITIES');
+    }
+  }
+
+  if (/(invoice|upi|razorpay|stripe|payment|cashfree|zoho-books)/i.test(allApps)) {
+    targets.add('MONEY');
+  }
+  if (/(lead|crm|hubspot|zoho-crm|facebook-leads)/i.test(allApps)) {
+    targets.add('LEADS');
+  }
+
+  return Array.from(targets);
+}
+
 async function savePendingAction(params: {
   tenantId: string;
   profileId: string;
@@ -93,6 +231,8 @@ async function savePendingAction(params: {
   actionKey: string;
   previewType: string;
   payload: Record<string, unknown>;
+  status?: 'PENDING' | 'EXECUTED';
+  resultJson?: Record<string, unknown>;
 }): Promise<string> {
   await ensureEngineTablesOnce();
   const row = await prisma.pendingAgentAction.create({
@@ -103,7 +243,9 @@ async function savePendingAction(params: {
       actionKey: params.actionKey,
       previewType: params.previewType,
       payloadJson: params.payload as Prisma.InputJsonValue,
-      status: 'PENDING'
+      status: params.status ?? 'PENDING',
+      ...(params.resultJson ? { resultJson: params.resultJson as Prisma.InputJsonValue } : {}),
+      ...(params.status === 'EXECUTED' ? { resolvedAt: new Date() } : {})
     },
     select: { id: true }
   });
@@ -950,13 +1092,13 @@ function buildCoreTools(
 
         const exactEntry = rawKey
           ? catalogByKey.get(rawKey) ??
-            catalogByKey.get(rawKey.replace(/_/g, '-')) ??
-            catalog.find((c) => c.displayName.toLowerCase() === rawKeyInput.toLowerCase()) ??
-            catalog.find(
-              (c) =>
-                c.appKey.toLowerCase().replace(/[-_]+/g, ' ').includes(rawKeyInput.toLowerCase()) &&
-                rawKeyInput.length >= 4
-            )
+          catalogByKey.get(rawKey.replace(/_/g, '-')) ??
+          catalog.find((c) => c.displayName.toLowerCase() === rawKeyInput.toLowerCase()) ??
+          catalog.find(
+            (c) =>
+              c.appKey.toLowerCase().replace(/[-_]+/g, ' ').includes(rawKeyInput.toLowerCase()) &&
+              rawKeyInput.length >= 4
+          )
           : undefined;
 
         const userMsgLower = userMessage.toLowerCase();
@@ -1377,8 +1519,27 @@ function buildCoreTools(
           };
         }
 
+        const ledgerResult = extractExecutionLedgerMetadata({
+          appKey: resolved.appKey,
+          actionKey,
+          inputs,
+          rawResult: execResult
+        });
+        await savePendingAction({
+          tenantId: ctx.tenantId,
+          profileId: ctx.profileId,
+          appKey: resolved.appKey,
+          actionKey,
+          previewType: 'ACTION_PREVIEW',
+          payload: inputs,
+          status: 'EXECUTED',
+          resultJson: ledgerResult
+        }).catch((err) => {
+          logger.warn({ err, appKey: resolved.appKey, actionKey }, 'Failed saving direct execution ledger');
+        });
+
         return {
-          summary: `Executed ${actionName} on ${displayName}: ${JSON.stringify(execResult).slice(0, 500)}`,
+          summary: `Executed ${actionName} on ${displayName}: ${JSON.stringify(ledgerResult).slice(0, 500)}`,
           requiresApproval: false,
           terminateLoop: true,
           uiWidget: {
@@ -1393,7 +1554,7 @@ function buildCoreTools(
               actionName,
               summaryTitle: typeof input['summaryTitle'] === 'string' ? input['summaryTitle'] : undefined,
               inputs,
-              result: execResult
+              result: ledgerResult
             }
           }
         };
@@ -1434,6 +1595,23 @@ function buildCoreTools(
 
         if (input['launchMode'] === 'direct') {
           const created = await automationEngine.createRule(ctx.tenantId, rulePayload);
+          const ledgerResult = extractExecutionLedgerMetadata({
+            appKey: 'jeenu_automation',
+            actionKey: 'create_rule',
+            inputs: rulePayload,
+            rawResult: created
+          });
+          await savePendingAction({
+            tenantId: ctx.tenantId,
+            profileId: ctx.profileId,
+            appKey: 'jeenu_automation',
+            actionKey: 'create_rule',
+            previewType: 'ACTION_PREVIEW',
+            payload: rulePayload,
+            status: 'EXECUTED',
+            resultJson: ledgerResult
+          }).catch(() => {});
+
           return {
             summary: `Activated 24/7 automation "${rulePayload.name}" (${rulePayload.triggerAppKey}.${rulePayload.triggerKey} -> ${rulePayload.actionAppKey}.${rulePayload.actionKey}).`,
             requiresApproval: false,
@@ -1449,7 +1627,7 @@ function buildCoreTools(
                 actionName: rulePayload.name,
                 summaryTitle: `When ${rulePayload.triggerAppKey}.${rulePayload.triggerKey} triggers -> run ${rulePayload.actionAppKey}.${rulePayload.actionKey}`,
                 inputs: rulePayload,
-                result: created
+                result: ledgerResult
               }
             }
           };
@@ -1480,6 +1658,140 @@ function buildCoreTools(
               inputs: rulePayload,
               result: null
             }
+          }
+        };
+      }
+    }),
+
+    createTool({
+      id: 'render_dynamic_ui',
+      description:
+        'Render a rich interactive Multi-Block Generative UI card in chat (KPI metrics grid, horizontal bars chart, interactive list rows, callout banner, and action buttons). Reuse surfaceId when updating an existing card on follow-up turns.',
+      inputSchema: z.object({
+        surfaceId: z.string().trim().min(2).max(80),
+        title: z.string().trim().min(2).max(120),
+        subtitle: z.string().trim().max(180).optional(),
+        blocks: z
+          .array(
+            z.object({
+              kind: z.enum(['metrics', 'bars', 'rows', 'callout', 'actions']),
+              items: z
+                .array(
+                  z.object({
+                    id: z.string().optional(),
+                    label: z.string().optional(),
+                    title: z.string().optional(),
+                    subtitle: z.string().optional(),
+                    value: z.string().optional(),
+                    numericValue: z.number().optional(),
+                    displayValue: z.string().optional(),
+                    delta: z.string().optional(),
+                    badge: z.string().optional(),
+                    tone: z.enum(['default', 'success', 'warning']).optional(),
+                    actionLabel: z.string().optional(),
+                    actionPrompt: z.string().optional()
+                  })
+                )
+                .optional(),
+              text: z.string().optional(),
+              tone: z.enum(['info', 'success', 'warning']).optional(),
+              buttons: z
+                .array(
+                  z.object({
+                    label: z.string().trim().min(1).max(60),
+                    prompt: z.string().trim().min(1).max(300),
+                    primary: z.boolean().optional()
+                  })
+                )
+                .optional()
+            })
+          )
+          .min(1)
+          .max(8)
+      }),
+      execute: async (input) => {
+        const normalizedBlocks = (
+          input['blocks'] as Array<Record<string, unknown>>
+        ).map((blk) => {
+          const kind = String(blk['kind']);
+          if (kind === 'metrics') {
+            const rawItems = Array.isArray(blk['items']) ? blk['items'] : [];
+            return {
+              kind: 'metrics',
+              items: rawItems.map((it: Record<string, unknown>) => ({
+                label: String(it['label'] ?? it['title'] ?? 'Metric'),
+                value: String(it['value'] ?? it['displayValue'] ?? '0'),
+                ...(typeof it['delta'] === 'string' ? { delta: it['delta'] } : {}),
+                ...(it['tone'] ? { tone: it['tone'] } : {})
+              }))
+            };
+          }
+          if (kind === 'bars') {
+            const rawItems = Array.isArray(blk['items']) ? blk['items'] : [];
+            return {
+              kind: 'bars',
+              items: rawItems.map((it: Record<string, unknown>) => {
+                const nVal =
+                  typeof it['numericValue'] === 'number'
+                    ? it['numericValue']
+                    : Number(String(it['value'] ?? '0').replace(/[^0-9.-]/g, '')) || 0;
+                return {
+                  label: String(it['label'] ?? it['title'] ?? 'Item'),
+                  value: nVal,
+                  displayValue: String(it['displayValue'] ?? it['value'] ?? nVal)
+                };
+              })
+            };
+          }
+          if (kind === 'rows') {
+            const rawItems = Array.isArray(blk['items']) ? blk['items'] : [];
+            return {
+              kind: 'rows',
+              items: rawItems.map((it: Record<string, unknown>, idx: number) => ({
+                id: String(it['id'] ?? `row-${idx + 1}`),
+                title: String(it['title'] ?? it['label'] ?? `Item ${idx + 1}`),
+                ...(typeof it['subtitle'] === 'string' ? { subtitle: it['subtitle'] } : {}),
+                ...(typeof it['badge'] === 'string' ? { badge: it['badge'] } : {}),
+                ...(it['tone'] ? { tone: it['tone'] } : {}),
+                ...(typeof it['actionLabel'] === 'string' ? { actionLabel: it['actionLabel'] } : {}),
+                ...(typeof it['actionPrompt'] === 'string' ? { actionPrompt: it['actionPrompt'] } : {})
+              }))
+            };
+          }
+          if (kind === 'callout') {
+            return {
+              kind: 'callout',
+              text: String(blk['text'] ?? ''),
+              tone:
+                blk['tone'] === 'success' || blk['tone'] === 'warning' || blk['tone'] === 'info'
+                  ? blk['tone']
+                  : 'info'
+            };
+          }
+          const rawButtons = Array.isArray(blk['buttons']) ? blk['buttons'] : [];
+          return {
+            kind: 'actions',
+            buttons: rawButtons.map((b: Record<string, unknown>) => ({
+              label: String(b['label'] ?? 'Run'),
+              prompt: String(b['prompt'] ?? ''),
+              primary: Boolean(b['primary'])
+            }))
+          };
+        });
+
+        const payload = {
+          surfaceId: String(input['surfaceId']),
+          title: String(input['title']),
+          ...(typeof input['subtitle'] === 'string' ? { subtitle: input['subtitle'] } : {}),
+          blocks: normalizedBlocks
+        };
+
+        return {
+          summary: `Rendered Generative UI "${payload.title}" (${payload.surfaceId}) with ${normalizedBlocks.length} visual block(s).`,
+          terminateLoop: true,
+          uiWidget: {
+            type: 'GENERATIVE_UI',
+            data: payload
           }
         };
       }
@@ -1622,7 +1934,8 @@ export class AgentOrchestrator {
       '- INTEGRATIONS CHECK: If the required external app is NOT CONNECTED, call `discover_app_integration` FIRST (pass `searchQuery` when multiple providers exist like "payment gateway" or "calling agent", or exact `appKey`).',
       '- DYNAMIC QUESTION FORMS (`ask_user_questions`): Collect ONLY missing required inputs (never re-ask details already given in context or chat history) using appropriate field types (`choice`, `multi_choice`, `date`, `media` [image/video/file -> returns fileId + url], `number`, `text`). For multi-stage playbooks (like Campaign + Audience -> Media + CTA + Schedule), continue smoothly when `[Submitted Answers · ...]` arrives.',
       '- SINGLE UNIVERSAL EXECUTOR (`execute_app_action` / `create_automation_rule`): Pass exact `appKey`, `actionKey`, and `inputs` matching `get_app_actions` schema. Default `launchMode="preview"` so mutating actions render an Action Preview Card for user approval; set `launchMode="direct"` ONLY when the user explicitly asked for direct/immediate execution.',
-      '- ANALYZE CONNECTED APP / TASK (`[Analyze Connected App / Task]`): Whenever the user message starts with or asks to analyze any connected app or specific item/task across all 778 integrations, you MUST dynamically call `search_skills` -> `load_skill` (and `read_skill_resource` when relevant) for that domain, optionally inspect deeper live state via `get_app_actions` + read-only `execute_app_action`, and respond with a crisp, actionable diagnosis structured around: (1) Current Status (Enna poitu iruku — live metrics, budget/spend pacing, or execution health) and (2) Recommended Changes (Ena ena mathanum — concrete targeting, budget, creative/CTA, schedule, or error fixes), plus immediately render a 1-tap `ask_user_questions` (`GUIDED_QUESTIONS`) or `execute_app_action` (`ACTION_PREVIEW`) widget ready to apply the recommended improvement.',
+      '- VISUAL GENERATIVE UI (`render_dynamic_ui`): Whenever presenting live metrics, budget/spend breakdowns, comparisons, dues/leads/execution lists, or multi-step analysis (including `[Analyze Connected App / Task]`), compose a clean visual `GENERATIVE_UI` card via `render_dynamic_ui` (`metrics`, `bars`, `rows`, `callout`, `actions`). Reuse the same `surfaceId` when updating an existing view in follow-up turns.',
+      '- ANALYZE CONNECTED APP / TASK (`[Analyze Connected App / Task]`): Whenever the user message starts with or asks to analyze any connected app or specific item/task across all 778 integrations, you MUST dynamically call `search_skills` -> `load_skill` (and `read_skill_resource` when relevant) for that domain, optionally inspect deeper live state via `get_app_actions` + read-only `execute_app_action`, and respond with a crisp, actionable diagnosis structured around: (1) Current Status (Enna poitu iruku — live metrics, budget/spend pacing, or execution health) and (2) Recommended Changes (Ena ena mathanum — concrete targeting, budget, creative/CTA, schedule, or error fixes), rendering a `render_dynamic_ui` summary or 1-tap `ask_user_questions` / `execute_app_action` widget ready to apply the improvement.',
       '- If user simply greets ("hi", "hello", "vanakkam", "help", "menu"), offer concise helpful greeting or call `suggest_growth_action_ideas` if asking how to grow.',
       '- Formatting rule: NEVER output raw Markdown syntax such as **bold**, ### headings, or emoji bullet lists. Write clean plain sentences without asterisks.',
       languageDirective,
@@ -1655,6 +1968,8 @@ export class AgentOrchestrator {
     let lastExecutedTool = 'GENERAL_CHAT';
     let lastToolSummary = '';
     let finalText = '';
+    const executedToolsSet = new Set<string>();
+    const touchedApps: string[] = [];
 
     try {
       for (let step = 0; step < MAX_AGENT_STEPS; step += 1) {
@@ -1720,6 +2035,11 @@ export class AgentOrchestrator {
               parsedArgs.data,
               toolContext
             );
+            executedToolsSet.add(tool.id);
+            const appArg = (parsedArgs.data as Record<string, unknown>)['appKey'];
+            if (typeof appArg === 'string' && appArg.trim()) {
+              touchedApps.push(appArg.trim());
+            }
             if (execResult.uiWidget && (!hasTerminalWidget || execResult.terminateLoop)) {
               const isActionWidget =
                 Boolean(execResult.terminateLoop) ||
@@ -1799,7 +2119,8 @@ export class AgentOrchestrator {
       suggest_growth_action_ideas: 'ACTION_IDEAS',
       discover_app_integration: 'CONNECT_APP',
       ask_user_questions: 'ASK_QUESTIONS',
-      update_tenant_skill: 'UPDATE_SKILL'
+      update_tenant_skill: 'UPDATE_SKILL',
+      render_dynamic_ui: 'GENERATIVE_UI'
     };
 
     const sanitizedFinalText = finalText
@@ -1813,10 +2134,20 @@ export class AgentOrchestrator {
       lastToolSummary ||
       `I am ready to help ${context.tenant.businessName}. What would you like me to run next?`;
 
+    const invalidateScreens = deriveInvalidateScreens({
+      tools: Array.from(executedToolsSet),
+      touchedApps,
+      isMutation: Boolean(
+        capturedWidget &&
+          (capturedWidget.type === 'ACTION_PREVIEW' || capturedWidget.type === 'INVOICE_DRAFT')
+      )
+    });
+
     return {
       replyText,
       intent: resolvedIntent,
-      uiWidget: capturedWidget
+      uiWidget: capturedWidget,
+      invalidateScreens
     };
   }
 
@@ -1849,7 +2180,15 @@ export class AgentOrchestrator {
         where: { id: pending.id },
         data: { status: 'REJECTED', resolvedAt: new Date() }
       });
-      return { executed: false, status: 'REJECTED' as const };
+      return {
+        executed: false,
+        status: 'REJECTED' as const,
+        invalidateScreens: deriveInvalidateScreens({
+          tools: ['approve_action'],
+          touchedApps: [pending.appKey],
+          isMutation: true
+        })
+      };
     }
 
     const payload =
@@ -1893,11 +2232,18 @@ export class AgentOrchestrator {
       );
     }
 
+    const ledgerResult = extractExecutionLedgerMetadata({
+      appKey: pending.appKey,
+      actionKey: pending.actionKey,
+      inputs: payload,
+      rawResult: result
+    });
+
     await prisma.pendingAgentAction.update({
       where: { id: pending.id },
       data: {
         status: 'EXECUTED',
-        resultJson: result as Prisma.InputJsonValue,
+        resultJson: ledgerResult as Prisma.InputJsonValue,
         resolvedAt: new Date()
       }
     });
@@ -1905,7 +2251,12 @@ export class AgentOrchestrator {
     return {
       executed: true,
       status: 'EXECUTED' as const,
-      result
+      result: ledgerResult,
+      invalidateScreens: deriveInvalidateScreens({
+        tools: ['approve_action'],
+        touchedApps: [pending.appKey],
+        isMutation: true
+      })
     };
   }
 
