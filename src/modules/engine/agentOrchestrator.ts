@@ -1666,35 +1666,72 @@ function buildCoreTools(
     createTool({
       id: 'render_dynamic_ui',
       description:
-        'Render a rich interactive Multi-Block Generative UI card in chat (KPI metrics grid, horizontal bars chart, interactive list rows, callout banner, and action buttons). Reuse surfaceId when updating an existing card on follow-up turns.',
+        'Render a dense, executive Multi-Block Generative UI card in chat (single-line KPI pulse, horizontal bars, grouped list rows, inline callout banner, action buttons). Copy MUST stay ultra-concise for mobile: title 2-5 words, subtitle max 8 words, callout.text max 12-15 words as ONE short sentence (never apologetic or multi-sentence), row title 2-4 words, row subtitle 3-6 words, badge and actionLabel 1-2 words (Fetch, Review (1), Retry Now). Reuse surfaceId when updating an existing card on follow-up turns.',
       inputSchema: z.object({
-        surfaceId: z.string().trim().min(2).max(80),
-        title: z.string().trim().min(2).max(120),
-        subtitle: z.string().trim().max(180).optional(),
+        surfaceId: z
+          .string()
+          .trim()
+          .min(2)
+          .max(80)
+          .describe('Stable surface id; reuse the same value to update an existing card'),
+        title: z
+          .string()
+          .trim()
+          .min(2)
+          .max(120)
+          .describe('Card title, 2-5 words (e.g. "Ad Account Spend")'),
+        subtitle: z
+          .string()
+          .trim()
+          .max(180)
+          .optional()
+          .describe('One short supporting line, max 8 words'),
         blocks: z
           .array(
             z.object({
               kind: z.enum(['metrics', 'bars', 'rows', 'callout', 'actions']),
               items: z
                 .array(
-                  z.object({
+                  z                  .object({
                     id: z.string().optional(),
                     label: z.string().optional(),
-                    title: z.string().optional(),
-                    subtitle: z.string().optional(),
+                    title: z
+                      .string()
+                      .optional()
+                      .describe('Row title, 2-4 words'),
+                    subtitle: z
+                      .string()
+                      .optional()
+                      .describe('Row subtitle, 3-6 words, one line'),
                     value: z.string().optional(),
                     numericValue: z.number().optional(),
                     displayValue: z.string().optional(),
                     delta: z.string().optional(),
-                    badge: z.string().optional(),
+                    badge: z
+                      .string()
+                      .optional()
+                      .describe('Micro status caption, 1-2 words (e.g. "1 pending")'),
                     tone: z.enum(['default', 'success', 'warning']).optional(),
-                    actionLabel: z.string().optional(),
+                    actionLabel: z
+                      .string()
+                      .optional()
+                      .describe('Compact action pill label, 1-2 words (e.g. "Fetch", "Review (1)")'),
                     actionPrompt: z.string().optional()
                   })
                 )
                 .optional(),
-              text: z.string().optional(),
+              text: z
+                .string()
+                .optional()
+                .describe(
+                  'Callout text: ONE concise sentence, max 12-15 words, no apologies or multi-sentence explanations'
+                ),
               tone: z.enum(['info', 'success', 'warning']).optional(),
+              actionLabel: z
+                .string()
+                .optional()
+                .describe('Optional inline callout pill label, 1-2 words (e.g. "Retry Now")'),
+              actionPrompt: z.string().optional(),
               buttons: z
                 .array(
                   z.object({
@@ -1765,7 +1802,13 @@ function buildCoreTools(
               tone:
                 blk['tone'] === 'success' || blk['tone'] === 'warning' || blk['tone'] === 'info'
                   ? blk['tone']
-                  : 'info'
+                  : 'info',
+              ...(typeof blk['actionLabel'] === 'string' && blk['actionLabel'].trim()
+                ? { actionLabel: blk['actionLabel'].trim() }
+                : {}),
+              ...(typeof blk['actionPrompt'] === 'string' && blk['actionPrompt'].trim()
+                ? { actionPrompt: blk['actionPrompt'].trim() }
+                : {})
             };
           }
           const rawButtons = Array.isArray(blk['buttons']) ? blk['buttons'] : [];
@@ -1935,6 +1978,7 @@ export class AgentOrchestrator {
       '- DYNAMIC QUESTION FORMS (`ask_user_questions`): Collect ONLY missing required inputs (never re-ask details already given in context or chat history) using appropriate field types (`choice`, `multi_choice`, `date`, `media` [image/video/file -> returns fileId + url], `number`, `text`). For multi-stage playbooks (like Campaign + Audience -> Media + CTA + Schedule), continue smoothly when `[Submitted Answers · ...]` arrives.',
       '- SINGLE UNIVERSAL EXECUTOR (`execute_app_action` / `create_automation_rule`): Pass exact `appKey`, `actionKey`, and `inputs` matching `get_app_actions` schema. Default `launchMode="preview"` so mutating actions render an Action Preview Card for user approval; set `launchMode="direct"` ONLY when the user explicitly asked for direct/immediate execution.',
       '- VISUAL GENERATIVE UI (`render_dynamic_ui`): Whenever presenting live metrics, budget/spend breakdowns, comparisons, dues/leads/execution lists, or multi-step analysis (including `[Analyze Connected App / Task]`), compose a clean visual `GENERATIVE_UI` card via `render_dynamic_ui` (`metrics`, `bars`, `rows`, `callout`, `actions`). Reuse the same `surfaceId` when updating an existing view in follow-up turns.',
+      '- GENERATIVE UI COPY BUDGET (mobile-first, all 777+ integrations): keep card copy scannable, never a wall of text — `title` 2-5 words, `subtitle` max 8 words, `metrics` items only short label+value (use 3-4 items max, no deltas unless a trend matters), `callout.text` max 12-15 words as ONE blunt sentence (e.g. "Meta Rate Limit: too many ad-account calls. Numbers paused.") with no apologies, no repetition, and no multi-sentence explanations, `rows` title 2-4 words with subtitle 3-6 words, and `badge` / `actionLabel` 1-2 words ("Fetch", "Review (1)", "Retry Now"). When a failure has a retry, attach `actionLabel: "Retry Now"` + `actionPrompt` to the callout instead of explaining it in prose.',
       '- ANALYZE CONNECTED APP / TASK (`[Analyze Connected App / Task]`): Whenever the user message starts with or asks to analyze any connected app or specific item/task across all 778 integrations, you MUST dynamically call `search_skills` -> `load_skill` (and `read_skill_resource` when relevant) for that domain, optionally inspect deeper live state via `get_app_actions` + read-only `execute_app_action`, and respond with a crisp, actionable diagnosis structured around: (1) Current Status (Enna poitu iruku — live metrics, budget/spend pacing, or execution health) and (2) Recommended Changes (Ena ena mathanum — concrete targeting, budget, creative/CTA, schedule, or error fixes), rendering a `render_dynamic_ui` summary or 1-tap `ask_user_questions` / `execute_app_action` widget ready to apply the improvement.',
       '- If user simply greets ("hi", "hello", "vanakkam", "help", "menu"), offer concise helpful greeting or call `suggest_growth_action_ideas` if asking how to grow.',
       '- Formatting rule: NEVER output raw Markdown syntax such as **bold**, ### headings, or emoji bullet lists. Write clean plain sentences without asterisks.',
