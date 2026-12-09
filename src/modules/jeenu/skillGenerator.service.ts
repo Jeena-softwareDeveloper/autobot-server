@@ -249,6 +249,7 @@ function computeBusinessFingerprint(params: {
   preferredLanguage?: string | null;
 }): string {
   const raw = [
+    'v2',
     params.businessName.trim().toLowerCase(),
     params.businessCategory.trim().toLowerCase(),
     (params.businessDetails ?? '').trim().toLowerCase(),
@@ -346,19 +347,33 @@ async function listConnectableCatalogForAi(businessText: string): Promise<
       continue;
     }
 
-    let score = curatedKeys.has(rawItem.appKey.toLowerCase().replace(/-/g, '_')) ? 160 : 10;
+    const isUniversalSmbCurated = [
+      'whatsapp',
+      'meta_ads',
+      'facebook_leads',
+      'facebook_pages',
+      'instagram_business',
+      'gmail',
+      'google_sheets',
+      'google_drive',
+      'hubspot',
+      'slack',
+      'telegram_bot'
+    ].includes(rawItem.appKey.toLowerCase().replace(/-/g, '_'));
+
+    let score = isUniversalSmbCurated ? 180 : curatedKeys.has(rawItem.appKey.toLowerCase().replace(/-/g, '_')) ? 110 : 10;
     const hay = `${rawItem.appKey} ${rawItem.displayName} ${rawItem.category} ${rawItem.description}`.toLowerCase();
     for (const token of businessTokens) {
-      if (hay.includes(token)) {
-        score += 30;
+      if (token.length >= 4 && hay.includes(token)) {
+        score += 25;
       }
     }
     if (
-      /razorpay|stripe|cashfree|autocalls|vapi|bland|retell|twilio|calendly|zoho|google|shopify|woocommerce|hubspot|slack|resend|sendgrid|airtable|notion/i.test(
+      /^(razorpay|stripe|cashfree-payments|autocalls|vapi|bland-ai|retell-ai|twilio|calendly|bigin-by-zoho|zoho-crm|zoho-books|zoho-invoice|google-calendar|google-my-business|google-contacts|google-forms|resend|sendgrid|airtable|notion|woocommerce|shopify)$/i.test(
         rawItem.appKey
       )
     ) {
-      score += 120;
+      score += 140;
     }
     scored.push({
       item: {
@@ -790,7 +805,7 @@ export async function syncTenantAiWorkspaceFromBusiness(
       tenant.businessDetails ?? '',
       tenant.city ?? ''
     ].join(' ');
-    const connectableApps = (await listConnectableCatalogForAi(combinedBizText)).slice(0, 50);
+    const connectableApps = (await listConnectableCatalogForAi(combinedBizText)).slice(0, 60);
     const validKeySet = new Map<string, string>();
     for (const item of connectableApps) {
       validKeySet.set(item.appKey.toLowerCase(), item.appKey);
@@ -808,7 +823,7 @@ export async function syncTenantAiWorkspaceFromBusiness(
       '4. `taskMenu`: array of 5 starter action cards tailored strictly to THIS business (`[{ "key": string, "title": 2-4 words, "subtitle": 1 concise line, "prompt": string, "icon": "receipt"|"wallet"|"users"|"chart"|"rocket" }]`).',
       '5. `quickActions`: array of 3-4 ultra-short quick-action pills above chat box (`[{ "key": string, "label": string (<= 22 chars, 2-3 words for BUSINESS OWNER), "prompt": string (first-person owner command), "iconKind": "ads"|"dot"|"spark" }]`).',
       '6. `growthIdeas`: `{ "summary": string, "ideas": [{ "title": string, "reason": string, "actionPrompt": string, "appKey"?: string }] }` (3 actionable ideas specific to this business).',
-      '7. `suggestedAppKeys`: array of 10-12 `appKey` strings picked strictly from `availableConnectableApps` that best fit THIS business.'
+      '7. `suggestedAppKeys`: array of 10-12 `appKey` strings ordered by relevance and picked strictly from `availableConnectableApps`. ONLY pick apps genuinely relevant to THIS business model (for example, do NOT pick Shopify/WooCommerce for finance/loan/clinic/agency businesses unless they run an e-commerce store, and do NOT pick dev/IT tools like Jira/Cursor/Greip for non-tech SMBs).'
     ].join('\n');
 
     const userPrompt = JSON.stringify({
@@ -820,7 +835,9 @@ export async function syncTenantAiWorkspaceFromBusiness(
       currencyCode: tenant.currencyCode ?? 'INR',
       preferredLanguage: tenant.owner?.preferredLanguage ?? 'auto',
       localeKey,
-      availableConnectableApps: connectableApps.map((a) => `${a.appKey}:${a.displayName}`)
+      availableConnectableApps: connectableApps.map(
+        (a) => `${a.appKey}: ${a.displayName}${a.description ? ` - ${a.description}` : ''}`
+      )
     });
 
     let payload: UnifiedWorkspacePayload;
