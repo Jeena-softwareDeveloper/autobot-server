@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { logger } from '../../config/logger.js';
+import { env } from '../../config/env.js';
 import { prisma } from '../../config/prisma.js';
 import { createEmbeddings } from '../../integrations/embeddingClient.js';
 import { normalizeIndianPhoneE164 } from '../../integrations/serperClient.js';
@@ -751,15 +752,46 @@ function buildCoreTools(
         query: z.string().trim().min(2).max(300)
       }),
       execute: async (input, ctx) => {
-        const [vector] = await createEmbeddings([String(input['query'])]);
-        if (!vector) {
-          return { summary: 'No matching business knowledge found.' };
+        const queryText = String(input['query']).trim();
+        const hasValidEmbeddingKey =
+          Boolean(env.EMBEDDING_API_KEY) && !/^test_/i.test(env.EMBEDDING_API_KEY.trim());
+
+        if (hasValidEmbeddingKey) {
+          try {
+            const [vector] = await createEmbeddings([queryText]);
+            if (vector) {
+              const chunks = await knowledgeRepository.searchSimilarChunks(ctx.tenantId, vector, 4);
+              return {
+                summary:
+                  chunks.length > 0
+                    ? chunks.map((c) => c.content).join('\n---\n')
+                    : 'No uploaded catalog or policy chunks matched this query.'
+              };
+            }
+          } catch (err) {
+            logger.warn({ err, tenantId: ctx.tenantId }, 'Vector knowledge search failed; using text fallback');
+          }
         }
-        const chunks = await knowledgeRepository.searchSimilarChunks(ctx.tenantId, vector, 4);
+
+        const words = queryText.split(/\s+/).filter((w) => w.length >= 3).slice(0, 4);
+        const textChunks = await prisma.knowledgeChunk.findMany({
+          where: {
+            tenantId: ctx.tenantId,
+            ...(words.length > 0
+              ? {
+                  OR: words.map((w) => ({
+                    content: { contains: w, mode: 'insensitive' as const }
+                  }))
+                }
+              : {})
+          },
+          take: 4,
+          select: { content: true }
+        });
         return {
           summary:
-            chunks.length > 0
-              ? chunks.map((c) => c.content).join('\n---\n')
+            textChunks.length > 0
+              ? textChunks.map((c) => c.content).join('\n---\n')
               : 'No uploaded catalog or policy chunks matched this query.'
         };
       }

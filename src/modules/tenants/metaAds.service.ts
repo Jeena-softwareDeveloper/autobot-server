@@ -701,7 +701,10 @@ export class MetaAdsService {
     const targetingObj: Record<string, unknown> = {
       geo_locations: geoLocations,
       age_min: draft.ageMin,
-      age_max: draft.ageMax
+      age_max: draft.ageMax,
+      targeting_automation: {
+        advantage_audience: 0
+      }
     };
     if (draft.gender === 'MALE') {
       targetingObj['genders'] = [1];
