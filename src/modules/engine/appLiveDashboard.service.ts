@@ -1,7 +1,10 @@
+import { InvoiceStatus } from '@prisma/client';
 import { logger } from '../../config/logger.js';
 import { prisma } from '../../config/prisma.js';
 import { AppError } from '../../utils/appError.js';
+import { formatPaiseToInr } from '../../utils/upi.js';
 import { getCompiledPieceMeta, type CompiledActionMeta } from './compiledPieceLoader.js';
+import { searchSkills } from './skillsRegistry.js';
 import { ensureEngineTablesOnce, universalIntegrations } from './universalIntegrations.js';
 
 export interface AppLiveDashboardItem {
@@ -24,6 +27,43 @@ export interface AppLiveDashboardKpi {
   value: string;
   subtext?: string;
   tone?: 'default' | 'success' | 'warning';
+}
+
+export interface AppLiveGenerativeRow {
+  id: string;
+  icon?: 'sparkles' | 'chart' | 'users' | 'wallet' | 'receipt' | 'rocket' | 'alert' | 'bell';
+  title: string;
+  subtitle?: string;
+  badge?: string;
+  tone?: 'default' | 'success' | 'warning';
+  actionLabel?: string;
+  actionPrompt?: string;
+  liveAction?: {
+    actionKey: string;
+    inputs?: Record<string, unknown>;
+  };
+}
+
+export type AppLiveGenerativeBlock =
+  | {
+      kind: 'metrics';
+      items: Array<{ label: string; value: string; tone?: 'default' | 'success' | 'warning' }>;
+    }
+  | {
+      kind: 'callout';
+      text: string;
+      tone: 'info' | 'success' | 'warning';
+      actionLabel?: string;
+      actionPrompt?: string;
+    }
+  | { kind: 'rows'; items: AppLiveGenerativeRow[] }
+  | { kind: 'actions'; buttons: Array<{ label: string; prompt: string; primary?: boolean }> };
+
+export interface AppLiveGenerativeUi {
+  surfaceId: string;
+  title: string;
+  subtitle?: string;
+  blocks: AppLiveGenerativeBlock[];
 }
 
 export interface AppLiveDashboardPayload {
@@ -52,6 +92,73 @@ export interface AppLiveDashboardPayload {
     label: string;
     prompt: string;
   }>;
+  generativeUi: AppLiveGenerativeUi;
+}
+
+const DASHBOARD_CACHE_TTL_MS = 120_000;
+const dashboardCache = new Map<
+  string,
+  { cachedAt: number; payload: AppLiveDashboardPayload }
+>();
+
+function dashboardCacheKey(tenantId: string, appKey: string): string {
+  return `${tenantId}::${appKey.trim().toLowerCase()}`;
+}
+
+export function invalidateAppLiveDashboardCache(tenantId: string, appKey?: string): void {
+  if (appKey) {
+    dashboardCache.delete(dashboardCacheKey(tenantId, appKey));
+    return;
+  }
+  for (const key of dashboardCache.keys()) {
+    if (key.startsWith(`${tenantId}::`)) {
+      dashboardCache.delete(key);
+    }
+  }
+}
+
+function trimWords(text: string | undefined | null, maxWords: number): string | undefined {
+  const clean = (text ?? '').replace(/\s+/g, ' ').trim();
+  if (!clean) {
+    return undefined;
+  }
+  const words = clean.split(' ');
+  if (words.length <= maxWords) {
+    return clean;
+  }
+  return `${words.slice(0, maxWords).join(' ')}…`;
+}
+
+const INTERNAL_APP_LABELS: Record<string, string> = {
+  upi_pay: 'Direct UPI',
+  upi: 'Direct UPI',
+  direct_upi: 'Direct UPI'
+};
+
+const UPI_APP_VARIANTS = [
+  'upi_pay',
+  'upi-pay',
+  'upi',
+  'direct_upi',
+  'direct-upi'
+];
+
+function resolveInternalAppKey(rawAppKey: string): string | null {
+  const norm = rawAppKey.trim().toLowerCase().replace(/-/g, '_');
+  return norm in INTERNAL_APP_LABELS ? norm : null;
+}
+
+function summarizeSkillMatches(appKey: string, displayName: string): string | undefined {
+  try {
+    const matches = searchSkills(`${appKey} ${displayName}`, 3);
+    const names = matches
+      .map((m) => m.name.trim())
+      .filter(Boolean)
+      .slice(0, 2);
+    return names.length > 0 ? names.join(' · ') : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 const READ_ACTION_REGEX = /^(get|list|find|search|fetch|read)[_-]/i;
@@ -267,8 +374,422 @@ interface CandidateReadAction {
 }
 
 export class AppLiveDashboardService {
-  async getAppLiveDashboard(tenantId: string, rawAppKey: string): Promise<AppLiveDashboardPayload> {
+  private buildGenerativeUi(input: {
+    appKey: string;
+    displayName: string;
+    status: AppLiveDashboardPayload['status'];
+    statusSummary: string;
+    liveItems: AppLiveDashboardItem[];
+    pendingCount: number;
+    activeRules: number;
+    monetaryKpis: Array<{ label: string; value: string }>;
+    fetchAction?: { actionKey: string; inputs: Record<string, unknown> };
+    writeAction?: { key: string; name: string };
+    skillSummary?: string;
+  }): AppLiveGenerativeUi {
+    const statusMetric =
+      input.status === 'ACTIVE'
+        ? { label: 'Connected', value: '', tone: 'success' as const }
+        : input.status === 'NEEDS_ATTENTION'
+          ? { label: 'Needs Attention', value: '', tone: 'warning' as const }
+          : { label: 'Offline', value: '', tone: 'warning' as const };
+
+    const metrics: Array<{ label: string; value: string; tone?: 'default' | 'success' | 'warning' }> = [
+      statusMetric,
+      {
+        label: input.liveItems.length > 0 ? 'Live Items' : 'Pending',
+        value: String(
+          input.liveItems.length > 0 ? input.liveItems.length : input.pendingCount
+        )
+      }
+    ];
+    if (input.monetaryKpis[0]) {
+      metrics.push({
+        label: trimWords(input.monetaryKpis[0].label, 2) ?? 'Value',
+        value: input.monetaryKpis[0].value
+      });
+    }
+    metrics.push({ label: 'Active Rules', value: String(input.activeRules) });
+
+    const rows: AppLiveGenerativeRow[] = [];
+    const analyzePrompt = `[Analyze Connected App / Task] Analyze ${input.displayName} (${input.appKey}) live state and tell me enna poitu iruku and ena ena mathanum.`;
+
+    if (input.pendingCount > 0) {
+      rows.push({
+        id: 'pending-actions',
+        icon: 'alert',
+        title: 'Pending Action',
+        subtitle: 'Waiting for your approval',
+        badge: `${input.pendingCount} pending`,
+        tone: 'warning',
+        actionLabel: `Review (${input.pendingCount})`,
+        actionPrompt: `Review my pending ${input.displayName} actions`
+      });
+    }
+
+    for (const item of input.liveItems.slice(0, 3)) {
+      const toggle = item.toggleAction;
+      const tone: AppLiveGenerativeRow['tone'] =
+        item.statusTone === 'success'
+          ? 'success'
+          : item.statusTone === 'warning'
+            ? 'warning'
+            : 'default';
+      const badge = trimWords(item.statusBadge, 2);
+      rows.push({
+        id: item.id,
+        icon: 'chart',
+        title: trimWords(item.title, 5) ?? 'Live Record',
+        ...(trimWords(item.subtitle, 6) ? { subtitle: trimWords(item.subtitle, 6) } : {}),
+        ...(badge ? { badge } : {}),
+        tone,
+        ...(toggle
+          ? {
+              actionLabel: 'Toggle',
+              liveAction: {
+                actionKey: toggle.actionKey,
+                inputs: {
+                  campaignId: toggle.targetId,
+                  id: toggle.targetId,
+                  status: toggle.currentState === 'ACTIVE' ? 'PAUSED' : 'ACTIVE'
+                }
+              }
+            }
+          : input.fetchAction
+            ? {
+                actionLabel: 'Fetch',
+                liveAction: {
+                  actionKey: input.fetchAction.actionKey,
+                  inputs: input.fetchAction.inputs
+                }
+              }
+            : { actionLabel: 'Review', actionPrompt: analyzePrompt })
+      });
+    }
+
+    if (rows.length === 0) {
+      rows.push({
+        id: 'account-summary',
+        icon: 'chart',
+        title: 'Account Summary',
+        ...(trimWords(input.statusSummary, 6)
+          ? { subtitle: trimWords(input.statusSummary, 6) }
+          : {}),
+        ...(input.fetchAction
+          ? {
+              actionLabel: 'Fetch',
+              liveAction: {
+                actionKey: input.fetchAction.actionKey,
+                inputs: input.fetchAction.inputs
+              }
+            }
+          : { actionLabel: 'Review', actionPrompt: analyzePrompt })
+      });
+    }
+
+    const callout: AppLiveGenerativeBlock | null =
+      input.status === 'NEEDS_ATTENTION'
+        ? {
+            kind: 'callout',
+            text: `${input.displayName} is paused. Re-enable it to resume live sync.`,
+            tone: 'warning',
+            actionLabel: 'Fix Now',
+            actionPrompt: `Turn ${input.displayName} back on`
+          }
+        : input.pendingCount > 0
+          ? {
+              kind: 'callout',
+              text: `${input.pendingCount} action(s) waiting for approval. Review to continue.`,
+              tone: 'warning',
+              actionLabel: 'Review',
+              actionPrompt: `Review my pending ${input.displayName} actions`
+            }
+          : null;
+
+    const primaryButton = input.writeAction
+      ? {
+          label: trimWords(input.writeAction.name, 2) ?? 'Run Action',
+          prompt: `Use ${input.displayName} to run "${input.writeAction.name}" (${input.writeAction.key})`,
+          primary: true
+        }
+      : { label: 'Analyze App', prompt: analyzePrompt, primary: true };
+
+    const subtitle = trimWords(
+      [input.statusSummary, input.skillSummary].filter(Boolean).join(' · '),
+      10
+    );
+
+    return {
+      surfaceId: `app_dashboard_${input.appKey}`,
+      title: trimWords(input.displayName, 5) ?? 'App Dashboard',
+      ...(subtitle ? { subtitle } : {}),
+      blocks: [
+        { kind: 'metrics', items: metrics.slice(0, 4) },
+        ...(callout ? [callout] : []),
+        { kind: 'rows', items: rows.slice(0, 4) },
+        {
+          kind: 'actions',
+          buttons: [
+            primaryButton,
+            {
+              label: 'Automate',
+              prompt: `Create a 24/7 automation with ${input.displayName}`
+            }
+          ]
+        }
+      ]
+    };
+  }
+
+  private async buildInternalAppDashboard(
+    tenantId: string,
+    appKey: string
+  ): Promise<AppLiveDashboardPayload> {
+    const displayName = INTERNAL_APP_LABELS[appKey] ?? 'Direct UPI';
+    const startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+    const pendingStatuses = [
+      InvoiceStatus.SENT,
+      InvoiceStatus.OVERDUE,
+      InvoiceStatus.PARTIALLY_PAID
+    ];
+
+    const [duesAgg, collectedAgg, recentInvoices, pendingCount, automationRows] =
+      await Promise.all([
+        prisma.invoice.aggregate({
+          where: { tenantId, status: { in: pendingStatuses } },
+          _sum: { totalPaise: true },
+          _count: { id: true }
+        }),
+        prisma.invoice.aggregate({
+          where: {
+            tenantId,
+            status: InvoiceStatus.PAID,
+            paidMarkedAt: { gte: startOfToday }
+          },
+          _sum: { totalPaise: true },
+          _count: { id: true }
+        }),
+        prisma.invoice.findMany({
+          where: { tenantId, status: { in: pendingStatuses } },
+          orderBy: [{ dueDate: 'asc' }, { createdAt: 'desc' }],
+          take: 3,
+          include: { lead: { select: { contactName: true } } }
+        }),
+        prisma.pendingAgentAction.count({
+          where: {
+            tenantId,
+            appKey: { in: UPI_APP_VARIANTS },
+            status: 'PENDING'
+          }
+        }),
+        prisma.automationRule.findMany({
+          where: {
+            tenantId,
+            OR: [
+              { triggerAppKey: { in: UPI_APP_VARIANTS } },
+              { actionAppKey: { in: UPI_APP_VARIANTS } }
+            ]
+          },
+          select: { isActive: true }
+        })
+      ]);
+
+    const pendingDuesPaise = duesAgg._sum.totalPaise ?? 0n;
+    const dueInvoicesCount = duesAgg._count.id;
+    const collectedTodayPaise = collectedAgg._sum.totalPaise ?? 0n;
+    const collectedTodayCount = collectedAgg._count.id;
+    const activeRules = automationRows.filter((r) => r.isActive).length;
+    const skillSummary = summarizeSkillMatches(appKey, 'upi payment recovery dues');
+
+    const statusSummary = `${dueInvoicesCount} pending invoice${
+      dueInvoicesCount === 1 ? '' : 's'
+    } · ${formatPaiseToInr(pendingDuesPaise)} dues · ${formatPaiseToInr(
+      collectedTodayPaise
+    )} collected today`;
+
+    const rows: AppLiveGenerativeRow[] = [
+      {
+        id: 'pending-dues',
+        icon: 'wallet',
+        title: 'Pending UPI Dues',
+        subtitle: `${dueInvoicesCount} invoice${
+          dueInvoicesCount === 1 ? '' : 's'
+        } · ${formatPaiseToInr(pendingDuesPaise)}`,
+        badge: dueInvoicesCount > 0 ? `${dueInvoicesCount} due` : 'Clear',
+        tone: dueInvoicesCount > 0 ? 'warning' : 'success',
+        actionLabel: dueInvoicesCount > 0 ? `Review (${dueInvoicesCount})` : 'Review',
+        actionPrompt: 'Show my pending UPI dues and recovery status'
+      },
+      {
+        id: 'send-payment-link',
+        icon: 'receipt',
+        title: 'Send Payment Link',
+        subtitle: 'Collect dues instantly over UPI',
+        actionLabel: 'Send',
+        actionPrompt: 'Send a UPI payment link to a pending customer'
+      },
+      ...recentInvoices.map((invoice) => ({
+        id: `invoice-${invoice.id}`,
+        icon: 'receipt' as const,
+        title: invoice.invoiceNumber,
+        subtitle: `${invoice.lead.contactName} · ${formatPaiseToInr(invoice.totalPaise)}`,
+        badge: invoice.status.replace(/_/g, ' '),
+        tone: 'warning' as const,
+        actionLabel: 'Send',
+        actionPrompt: `Send a UPI payment link for invoice ${invoice.invoiceNumber} to ${invoice.lead.contactName}`
+      })),
+      {
+        id: 'auto-recovery',
+        icon: 'bell',
+        title: 'Auto Recovery',
+        subtitle: `${activeRules} active automation${activeRules === 1 ? '' : 's'}`,
+        badge: activeRules > 0 ? 'On' : 'Off',
+        tone: activeRules > 0 ? 'success' : 'default',
+        actionLabel: 'Toggle',
+        actionPrompt:
+          activeRules > 0
+            ? 'Pause my UPI auto-recovery automation'
+            : 'Turn on UPI auto-recovery automation'
+      }
+    ];
+
+    const callout: AppLiveGenerativeBlock | null =
+      pendingCount > 0
+        ? {
+            kind: 'callout',
+            text: `${pendingCount} bot action(s) waiting for approval.`,
+            tone: 'warning',
+            actionLabel: 'Review',
+            actionPrompt: 'Review my pending UPI bot actions'
+          }
+        : dueInvoicesCount > 0
+          ? {
+              kind: 'callout',
+              text: `${dueInvoicesCount} invoice(s) pending · recover faster with a payment link.`,
+              tone: 'info',
+              actionLabel: 'Recover',
+              actionPrompt: 'Recover all my pending UPI dues automatically'
+            }
+          : null;
+
+    const syncedAt = new Date().toISOString();
+
+    return {
+      appKey,
+      displayName,
+      category: 'COMMERCE',
+      logoUrl: null,
+      status: 'ACTIVE',
+      statusSummary,
+      syncedAt,
+      kpis: [
+        { label: 'Pending Dues', value: formatPaiseToInr(pendingDuesPaise), tone: 'warning' },
+        { label: 'Due Invoices', value: String(dueInvoicesCount) },
+        {
+          label: 'Collected Today',
+          value: formatPaiseToInr(collectedTodayPaise),
+          subtext: `${collectedTodayCount} paid`,
+          tone: 'success'
+        },
+        { label: '24/7 Rules', value: String(activeRules) }
+      ],
+      sections: [
+        {
+          id: 'pending_invoices',
+          title: 'Pending UPI Invoices',
+          emptyText: 'No pending UPI dues right now.',
+          items: recentInvoices.map((invoice) => ({
+            id: invoice.id,
+            title: invoice.invoiceNumber,
+            subtitle: `${invoice.lead.contactName} · ${formatPaiseToInr(invoice.totalPaise)}`,
+            statusBadge: invoice.status.replace(/_/g, ' '),
+            statusTone: 'warning'
+          }))
+        }
+      ],
+      recentExecutions: recentInvoices.map((invoice) => ({
+        id: invoice.id,
+        title: `Invoice ${invoice.invoiceNumber}`,
+        status: invoice.status,
+        timestamp: invoice.createdAt.toISOString(),
+        detail: `${invoice.lead.contactName} · ${formatPaiseToInr(invoice.totalPaise)}`
+      })),
+      quickPrompts: [
+        {
+          label: 'Send Payment Link',
+          prompt: 'Send a UPI payment link to a pending customer'
+        },
+        {
+          label: 'Recover Dues',
+          prompt: 'Recover all my pending UPI dues automatically'
+        }
+      ],
+      generativeUi: {
+        surfaceId: `app_dashboard_${appKey}`,
+        title: displayName,
+        ...(trimWords(
+          [statusSummary, skillSummary].filter(Boolean).join(' · '),
+          10
+        )
+          ? { subtitle: trimWords([statusSummary, skillSummary].filter(Boolean).join(' · '), 10) }
+          : {}),
+        blocks: [
+          {
+            kind: 'metrics',
+            items: [
+              { label: 'Connected', value: '', tone: 'success' },
+              { label: 'Pending Dues', value: formatPaiseToInr(pendingDuesPaise) },
+              { label: 'Due Invoices', value: String(dueInvoicesCount) },
+              { label: 'Collected Today', value: formatPaiseToInr(collectedTodayPaise) }
+            ]
+          },
+          ...(callout ? [callout] : []),
+          { kind: 'rows', items: rows.slice(0, 4) },
+          {
+            kind: 'actions',
+            buttons: [
+              {
+                label: 'Send Link',
+                prompt: 'Send a UPI payment link to a pending customer',
+                primary: true
+              },
+              {
+                label: 'Recover All',
+                prompt: 'Recover all my pending UPI dues automatically'
+              }
+            ]
+          }
+        ]
+      }
+    };
+  }
+
+  async getAppLiveDashboard(
+    tenantId: string,
+    rawAppKey: string,
+    options?: { refresh?: boolean }
+  ): Promise<AppLiveDashboardPayload> {
+    const cacheKey = dashboardCacheKey(tenantId, rawAppKey);
+    if (!options?.refresh) {
+      const cached = dashboardCache.get(cacheKey);
+      if (cached && Date.now() - cached.cachedAt < DASHBOARD_CACHE_TTL_MS) {
+        return cached.payload;
+      }
+    }
+
     await ensureEngineTablesOnce();
+
+    const cacheResolved = (payload: AppLiveDashboardPayload): AppLiveDashboardPayload => {
+      dashboardCache.set(cacheKey, { cachedAt: Date.now(), payload });
+      return payload;
+    };
+
+    const internalAppKey = resolveInternalAppKey(rawAppKey);
+    if (internalAppKey) {
+      return cacheResolved(await this.buildInternalAppDashboard(tenantId, internalAppKey));
+    }
+
     const catalog = await universalIntegrations.listTenantCatalog(tenantId);
     const reqNorm = rawAppKey.trim().toLowerCase();
     const reqCanonical = reqNorm.replace(/-/g, '_');
@@ -336,7 +857,7 @@ export class AppLiveDashboardService {
     const syncedAt = new Date().toISOString();
 
     if (!catalogEntry.connected) {
-      return {
+      return cacheResolved({
         appKey: catalogEntry.appKey,
         displayName: catalogEntry.displayName,
         category: catalogEntry.category,
@@ -362,8 +883,58 @@ export class AppLiveDashboardService {
             label: `Connect ${catalogEntry.displayName}`,
             prompt: `Connect my ${catalogEntry.displayName} account`
           }
-        ]
-      };
+        ],
+        generativeUi: {
+          surfaceId: `app_dashboard_${catalogEntry.appKey}`,
+          title: trimWords(catalogEntry.displayName, 5) ?? 'App Dashboard',
+          subtitle: 'Connect to unlock live sync',
+          blocks: [
+            {
+              kind: 'metrics',
+              items: [
+                { label: 'Offline', value: '', tone: 'warning' },
+                { label: 'Actions', value: String(catalogEntry.actions.length) },
+                { label: 'Active Rules', value: '0' }
+              ]
+            },
+            {
+              kind: 'callout',
+              text: `${catalogEntry.displayName} is offline. Connect to unlock live sync.`,
+              tone: 'warning',
+              actionLabel: 'Fix Now',
+              actionPrompt: `Connect my ${catalogEntry.displayName} account`
+            },
+            {
+              kind: 'rows',
+              items: [
+                {
+                  id: 'connect-account',
+                  icon: 'alert',
+                  title: 'Connect Account',
+                  subtitle: 'Needs credentials to start sync',
+                  tone: 'warning',
+                  actionLabel: 'Fix Now',
+                  actionPrompt: `Connect my ${catalogEntry.displayName} account`
+                }
+              ]
+            },
+            {
+              kind: 'actions',
+              buttons: [
+                {
+                  label: 'Connect Now',
+                  prompt: `Connect my ${catalogEntry.displayName} account`,
+                  primary: true
+                },
+                {
+                  label: 'Browse Apps',
+                  prompt: `Show me apps like ${catalogEntry.displayName}`
+                }
+              ]
+            }
+          ]
+        }
+      });
     }
 
     const baseStatus: AppLiveDashboardPayload['status'] =
@@ -686,7 +1257,41 @@ export class AppLiveDashboardService {
         prompt: `Use ${catalogEntry.displayName} to run "${a.name}" (${a.key})`
       }));
 
-    return {
+    const pendingCount = pendingRows.filter((p) => p.status === 'PENDING').length;
+
+    const monetaryKpis =
+      extractedMonetaryKpis.length > 0
+        ? extractedMonetaryKpis
+        : adapterKpis
+            .filter((k) => (k.tone ?? 'default') !== 'warning')
+            .filter((k) => !/connection|status|capabilit|actions run/i.test(k.label))
+            .slice(0, 2)
+            .map((k) => ({ label: k.label, value: k.value }));
+
+    const fetchAction = chosenActions[0]
+      ? {
+          actionKey: chosenActions[0].candidate.key,
+          inputs: chosenActions[0].inputs
+        }
+      : undefined;
+
+    const writeAction =
+      catalogEntry.actions.find(
+        (a) =>
+          !READ_ACTION_REGEX.test(a.key) &&
+          !TOGGLE_ACTION_REGEX.test(a.key) &&
+          /create|send|add|post|publish|generate|schedule|run|update/i.test(a.key)
+      ) ??
+      catalogEntry.actions.find(
+        (a) => !READ_ACTION_REGEX.test(a.key) && !TOGGLE_ACTION_REGEX.test(a.key)
+      );
+
+    const skillSummary = summarizeSkillMatches(
+      catalogEntry.appKey,
+      catalogEntry.displayName
+    );
+
+    return cacheResolved({
       appKey: catalogEntry.appKey,
       displayName: catalogEntry.displayName,
       category: catalogEntry.category,
@@ -703,8 +1308,21 @@ export class AppLiveDashboardService {
           label: `Automate ${catalogEntry.displayName}`,
           prompt: `Create a 24/7 automation with ${catalogEntry.displayName}`
         }
-      ]
-    };
+      ],
+      generativeUi: this.buildGenerativeUi({
+        appKey: catalogEntry.appKey,
+        displayName: catalogEntry.displayName,
+        status: baseStatus,
+        statusSummary,
+        liveItems,
+        pendingCount,
+        activeRules,
+        monetaryKpis,
+        ...(fetchAction ? { fetchAction } : {}),
+        ...(writeAction ? { writeAction: { key: writeAction.key, name: writeAction.name } } : {}),
+        ...(skillSummary ? { skillSummary } : {})
+      })
+    });
   }
 }
 

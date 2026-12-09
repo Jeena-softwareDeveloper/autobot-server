@@ -8,7 +8,10 @@ import { sendSuccess } from '../../utils/apiResponse.js';
 import { AppError } from '../../utils/appError.js';
 import { renderWhatsAppCallbackHtml } from '../whatsapp/whatsapp.service.js';
 import { automationEngine } from './automationEngine.js';
-import { appLiveDashboardService } from './appLiveDashboard.service.js';
+import {
+  appLiveDashboardService,
+  invalidateAppLiveDashboardCache
+} from './appLiveDashboard.service.js';
 import { mcpManager } from './mcpManager.js';
 import { universalIntegrations } from './universalIntegrations.js';
 
@@ -25,6 +28,15 @@ const connectAppBodySchema = z
 
 const setAppActiveBodySchema = z.object({
   active: z.boolean()
+});
+
+const liveDashboardQuerySchema = z.object({
+  refresh: z.union([z.literal('true'), z.literal('false'), z.boolean()]).optional()
+});
+
+const liveActionBodySchema = z.object({
+  actionKey: z.string().trim().min(2).max(80),
+  inputs: z.record(z.unknown()).optional()
 });
 
 const callbackQuerySchema = z.object({
@@ -107,7 +119,8 @@ export async function integrationRoutes(app: FastifyInstance): Promise<void> {
       {
         preHandler: [
           validateRequest({
-            params: appKeyParamsSchema
+            params: appKeyParamsSchema,
+            query: liveDashboardQuerySchema
           })
         ]
       },
@@ -117,11 +130,50 @@ export async function integrationRoutes(app: FastifyInstance): Promise<void> {
           throw AppError.forbidden('Tenant context required', 'TENANT_CONTEXT_REQUIRED');
         }
         const params = request.params as z.infer<typeof appKeyParamsSchema>;
+        const query = request.query as z.infer<typeof liveDashboardQuerySchema>;
         const payload = await appLiveDashboardService.getAppLiveDashboard(
           tenantId,
-          params.appKey
+          params.appKey,
+          { refresh: query.refresh === true || query.refresh === 'true' }
         );
         return sendSuccess(reply, payload, 200);
+      }
+    );
+
+    authed.post(
+      '/:appKey/live-action',
+      {
+        preHandler: [
+          validateRequest({
+            params: appKeyParamsSchema,
+            body: liveActionBodySchema
+          })
+        ]
+      },
+      async (request, reply) => {
+        const tenantId = request.tenant?.tenantId;
+        if (!tenantId) {
+          throw AppError.forbidden('Tenant context required', 'TENANT_CONTEXT_REQUIRED');
+        }
+        const params = request.params as z.infer<typeof appKeyParamsSchema>;
+        const body = request.body as z.infer<typeof liveActionBodySchema>;
+        const result = await universalIntegrations.executeAction(
+          tenantId,
+          params.appKey,
+          body.actionKey,
+          body.inputs ?? {}
+        );
+        invalidateAppLiveDashboardCache(tenantId, params.appKey);
+        const dashboard = await appLiveDashboardService.getAppLiveDashboard(
+          tenantId,
+          params.appKey,
+          { refresh: true }
+        );
+        return sendSuccess(
+          reply,
+          { executed: true, actionKey: body.actionKey, result, dashboard },
+          200
+        );
       }
     );
 
