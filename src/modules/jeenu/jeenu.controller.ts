@@ -27,7 +27,12 @@ export class JeenuController {
       throw AppError.forbidden('Tenant context required', 'TENANT_CONTEXT_REQUIRED');
     }
     const query = request.query as JeenuHistoryQueryInput;
-    const result = await jeenuService.getHistory(tenantId, profileId, query.sessionId);
+    const result = await jeenuService.getHistory(tenantId, profileId, {
+      sessionId: query.sessionId,
+      beforeId: query.beforeId,
+      limit: query.limit,
+      sessionsLimit: query.sessionsLimit
+    });
     return sendSuccess(reply, result, 200);
   }
 

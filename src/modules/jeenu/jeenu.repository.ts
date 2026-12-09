@@ -490,8 +490,47 @@ export class JeenuRepository {
     tenantId: string;
     profileId: string;
     sessionId?: string;
+    beforeId?: string;
+    limit?: number;
+    sessionsLimit?: number;
   }) {
     await this.ensureJeenuChatTablesOnce();
+
+    const pageSize = Math.min(Math.max(params.limit ?? 20, 5), 50);
+    const sessionsTake = Math.min(Math.max(params.sessionsLimit ?? 15, 5), 30);
+
+    // When paginating older messages (beforeId set), skip re-fetching sessions list
+    if (params.beforeId && params.sessionId) {
+      const olderRows = await prisma.jeenuChatMessage.findMany({
+        where: {
+          sessionId: params.sessionId,
+          tenantId: params.tenantId,
+          profileId: params.profileId
+        },
+        cursor: { id: params.beforeId },
+        skip: 1,
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: pageSize + 1
+      });
+
+      const hasMore = olderRows.length > pageSize;
+      const sliced = olderRows.slice(0, pageSize).reverse();
+
+      return {
+        sessionId: params.sessionId,
+        sessions: [],
+        messages: sliced.map((m) => ({
+          id: m.id,
+          role: m.role as 'user' | 'assistant',
+          text: m.text,
+          intent: m.intent,
+          uiWidget: (m.uiWidgetJson as Record<string, unknown> | null) ?? null,
+          createdAt: m.createdAt.toISOString()
+        })),
+        hasMore,
+        nextCursor: hasMore ? sliced[0]?.id ?? null : null
+      };
+    }
 
     const rawSessions = await prisma.jeenuChatSession.findMany({
       where: {
@@ -499,7 +538,7 @@ export class JeenuRepository {
         profileId: params.profileId
       },
       orderBy: { updatedAt: 'desc' },
-      take: 25,
+      take: sessionsTake,
       include: {
         _count: { select: { messages: true } },
         messages: {
@@ -521,13 +560,16 @@ export class JeenuRepository {
         }))
       : rawSessions[0] ?? null;
 
-    const messages = activeSession
+    const latestRows = activeSession
       ? await prisma.jeenuChatMessage.findMany({
           where: { sessionId: activeSession.id },
-          orderBy: { createdAt: 'asc' },
-          take: 120
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          take: pageSize + 1
         })
       : [];
+
+    const hasMore = latestRows.length > pageSize;
+    const chronological = latestRows.slice(0, pageSize).reverse();
 
     return {
       sessionId: activeSession?.id ?? null,
@@ -539,14 +581,16 @@ export class JeenuRepository {
         updatedAt: s.updatedAt.toISOString(),
         createdAt: s.createdAt.toISOString()
       })),
-      messages: messages.map((m) => ({
+      messages: chronological.map((m) => ({
         id: m.id,
         role: m.role as 'user' | 'assistant',
         text: m.text,
         intent: m.intent,
         uiWidget: (m.uiWidgetJson as Record<string, unknown> | null) ?? null,
         createdAt: m.createdAt.toISOString()
-      }))
+      })),
+      hasMore,
+      nextCursor: hasMore ? chronological[0]?.id ?? null : null
     };
   }
 

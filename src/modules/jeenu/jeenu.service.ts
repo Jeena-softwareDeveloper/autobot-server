@@ -23,8 +23,24 @@ export class JeenuService {
     return agentOrchestrator.getQuickActions(tenantId);
   }
 
-  async getHistory(tenantId: string, profileId: string, sessionId?: string) {
-    return jeenuRepository.getChatHistory({ tenantId, profileId, sessionId });
+  async getHistory(
+    tenantId: string,
+    profileId: string,
+    options?: {
+      sessionId?: string;
+      beforeId?: string;
+      limit?: number;
+      sessionsLimit?: number;
+    }
+  ) {
+    return jeenuRepository.getChatHistory({
+      tenantId,
+      profileId,
+      sessionId: options?.sessionId,
+      beforeId: options?.beforeId,
+      limit: options?.limit,
+      sessionsLimit: options?.sessionsLimit
+    });
   }
 
   async recordHistory(

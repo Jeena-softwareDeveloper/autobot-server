@@ -12,7 +12,10 @@ export const jeenuChatBodySchema = z.object({
 });
 
 export const jeenuHistoryQuerySchema = z.object({
-  sessionId: z.string().uuid().optional()
+  sessionId: z.string().uuid().optional(),
+  beforeId: z.string().uuid().optional(),
+  limit: z.coerce.number().int().min(5).max(50).optional().default(20),
+  sessionsLimit: z.coerce.number().int().min(5).max(30).optional().default(15)
 });
 
 export const jeenuRecordHistoryBodySchema = z.object({
