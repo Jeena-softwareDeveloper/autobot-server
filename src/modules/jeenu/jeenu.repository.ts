@@ -1,6 +1,9 @@
 import { OAuthProvider, OAuthStatus, type Prisma, type TenantSkill } from '@prisma/client';
 import { invalidateBotConfigCache } from '../../config/cache.js';
 import { pgPool, prisma } from '../../config/prisma.js';
+
+const CHAT_HISTORY_RETENTION_MS = 2 * 24 * 60 * 60 * 1000;
+const CHAT_PRUNE_THROTTLE_MS = 5 * 60 * 1000;
 import { getIstDateWindow } from '../recovery/recovery.repository.js';
 import {
   knowledgeRepository,
@@ -283,6 +286,47 @@ export class JeenuRepository {
   }
 
   private chatTablesInitPromise: Promise<void> | null = null;
+  private lastChatPrunedAt = new Map<string, number>();
+
+  private getChatRetentionCutoff(): Date {
+    return new Date(Date.now() - CHAT_HISTORY_RETENTION_MS);
+  }
+
+  async pruneExpiredChatHistory(tenantId?: string, force = false): Promise<{
+    deletedMessages: number;
+    deletedSessions: number;
+  }> {
+    await this.ensureJeenuChatTablesOnce();
+    const cacheKey = tenantId ?? '__all__';
+    const nowMs = Date.now();
+    const lastRun = this.lastChatPrunedAt.get(cacheKey) ?? 0;
+    if (!force && nowMs - lastRun < CHAT_PRUNE_THROTTLE_MS) {
+      return { deletedMessages: 0, deletedSessions: 0 };
+    }
+    this.lastChatPrunedAt.set(cacheKey, nowMs);
+
+    const cutoff = this.getChatRetentionCutoff();
+    return prisma.$transaction(async (tx) => {
+      const deletedMessagesRes = await tx.jeenuChatMessage.deleteMany({
+        where: {
+          ...(tenantId ? { tenantId } : {}),
+          createdAt: { lt: cutoff }
+        }
+      });
+
+      const deletedSessionsRes = await tx.jeenuChatSession.deleteMany({
+        where: {
+          ...(tenantId ? { tenantId } : {}),
+          OR: [{ updatedAt: { lt: cutoff } }, { messages: { none: {} } }]
+        }
+      });
+
+      return {
+        deletedMessages: deletedMessagesRes.count,
+        deletedSessions: deletedSessionsRes.count
+      };
+    });
+  }
 
   private async ensureJeenuChatTablesOnce(): Promise<void> {
     if (!this.chatTablesInitPromise) {
@@ -349,14 +393,17 @@ export class JeenuRepository {
     assistantMessageId: string;
   }> {
     await this.ensureJeenuChatTablesOnce();
+    await this.pruneExpiredChatHistory(params.tenantId);
 
+    const cutoff = this.getChatRetentionCutoff();
     return prisma.$transaction(async (tx) => {
       let existingSession = params.sessionId
         ? await tx.jeenuChatSession.findFirst({
             where: {
               id: params.sessionId,
               tenantId: params.tenantId,
-              profileId: params.profileId
+              profileId: params.profileId,
+              updatedAt: { gte: cutoff }
             }
           })
         : null;
@@ -431,7 +478,9 @@ export class JeenuRepository {
     messageIds: string[];
   }> {
     await this.ensureJeenuChatTablesOnce();
+    await this.pruneExpiredChatHistory(params.tenantId);
 
+    const cutoff = this.getChatRetentionCutoff();
     return prisma.$transaction(async (tx) => {
       const firstUserText = params.messages.find((m) => m.role === 'user')?.text ?? params.messages[0]?.text;
       let existingSession = params.sessionId
@@ -439,7 +488,8 @@ export class JeenuRepository {
             where: {
               id: params.sessionId,
               tenantId: params.tenantId,
-              profileId: params.profileId
+              profileId: params.profileId,
+              updatedAt: { gte: cutoff }
             }
           })
         : null;
@@ -495,7 +545,9 @@ export class JeenuRepository {
     sessionsLimit?: number;
   }) {
     await this.ensureJeenuChatTablesOnce();
+    await this.pruneExpiredChatHistory(params.tenantId);
 
+    const cutoff = this.getChatRetentionCutoff();
     const pageSize = Math.min(Math.max(params.limit ?? 20, 5), 50);
     const sessionsTake = Math.min(Math.max(params.sessionsLimit ?? 15, 5), 30);
 
@@ -505,7 +557,8 @@ export class JeenuRepository {
         where: {
           sessionId: params.sessionId,
           tenantId: params.tenantId,
-          profileId: params.profileId
+          profileId: params.profileId,
+          createdAt: { gte: cutoff }
         },
         cursor: { id: params.beforeId },
         skip: 1,
@@ -535,13 +588,21 @@ export class JeenuRepository {
     const rawSessions = await prisma.jeenuChatSession.findMany({
       where: {
         tenantId: params.tenantId,
-        profileId: params.profileId
+        profileId: params.profileId,
+        updatedAt: { gte: cutoff }
       },
       orderBy: { updatedAt: 'desc' },
       take: sessionsTake,
       include: {
-        _count: { select: { messages: true } },
+        _count: {
+          select: {
+            messages: {
+              where: { createdAt: { gte: cutoff } }
+            }
+          }
+        },
         messages: {
+          where: { createdAt: { gte: cutoff } },
           orderBy: { createdAt: 'desc' },
           take: 1,
           select: { text: true, createdAt: true }
@@ -555,14 +616,18 @@ export class JeenuRepository {
           where: {
             id: params.sessionId,
             tenantId: params.tenantId,
-            profileId: params.profileId
+            profileId: params.profileId,
+            updatedAt: { gte: cutoff }
           }
         }))
       : rawSessions[0] ?? null;
 
     const latestRows = activeSession
       ? await prisma.jeenuChatMessage.findMany({
-          where: { sessionId: activeSession.id },
+          where: {
+            sessionId: activeSession.id,
+            createdAt: { gte: cutoff }
+          },
           orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
           take: pageSize + 1
         })
@@ -600,8 +665,14 @@ export class JeenuRepository {
     sessionId: string
   ): Promise<Array<{ role: 'user' | 'assistant'; text: string }>> {
     await this.ensureJeenuChatTablesOnce();
+    const cutoff = this.getChatRetentionCutoff();
     const rows = await prisma.jeenuChatMessage.findMany({
-      where: { sessionId, tenantId, profileId },
+      where: {
+        sessionId,
+        tenantId,
+        profileId,
+        createdAt: { gte: cutoff }
+      },
       orderBy: { createdAt: 'desc' },
       take: 8,
       select: { role: true, text: true }

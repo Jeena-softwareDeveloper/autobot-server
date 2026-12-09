@@ -41,6 +41,9 @@ import {
   processAutomationPollSweepJobs,
   scheduleAutomationPollingSweep
 } from '../modules/engine/automationEngine.js';
+import { jeenuRepository } from '../modules/jeenu/jeenu.repository.js';
+
+const CHAT_HISTORY_PRUNE_QUEUE = 'jeenu.chat.history.prune';
 
 async function registerWorkerPool<T>(
   queueName: string,
@@ -63,7 +66,8 @@ export async function registerWorkers(): Promise<void> {
     RECOVERY_QUEUE_NAMES.DAILY_SWEEP,
     RECOVERY_QUEUE_NAMES.SEND_PAYMENT_LINK,
     RECOVERY_QUEUE_NAMES.SEND_RECEIPT,
-    AUTOMATION_QUEUE_NAMES.POLL_SWEEP
+    AUTOMATION_QUEUE_NAMES.POLL_SWEEP,
+    CHAT_HISTORY_PRUNE_QUEUE
   ];
 
   for (const queueName of stageQueues) {
@@ -136,10 +140,22 @@ export async function registerWorkers(): Promise<void> {
       1,
       { batchSize: 1, pollingIntervalSeconds: 5 },
       processAutomationPollSweepJobs
+    ),
+    registerWorkerPool<Record<string, unknown>>(
+      CHAT_HISTORY_PRUNE_QUEUE,
+      1,
+      { batchSize: 1, pollingIntervalSeconds: 15 },
+      async () => {
+        const res = await jeenuRepository.pruneExpiredChatHistory(undefined, true);
+        if (res.deletedMessages > 0 || res.deletedSessions > 0) {
+          logger.info(res, 'Pruned expired (>2 days) Jeenu chat history');
+        }
+      }
     )
   ]);
 
   await boss.schedule(RECOVERY_QUEUE_NAMES.DAILY_SWEEP, '30 4 * * *', {}, { tz: 'UTC' });
+  await boss.schedule(CHAT_HISTORY_PRUNE_QUEUE, '15 * * * *', {}, { tz: 'UTC' });
   await scheduleAutomationPollingSweep();
 
   logger.info('Registered pg-boss background workers and daily recovery schedule');
