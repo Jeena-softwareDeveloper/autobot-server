@@ -653,23 +653,32 @@ function buildCoreTools(
     createTool({
       id: 'get_business_dashboard',
       description:
-        'Fetch today dashboard metrics: active leads, today leads, billed INR, collected INR, overdue dues, and connected channels.',
+        'Fetch today dashboard metrics: active leads, today leads, won deals today, billed INR, collected INR, overdue dues, and connected channels.',
       inputSchema: z.object({}),
       execute: async (_input, ctx) => {
-        const [summary, todayStats] = await Promise.all([
+        const [summary, todayStats, wonTodayPage] = await Promise.all([
           tenantService.getDashboardSummary(ctx.tenantId),
-          jeenuRepository.getTodayIstStats(ctx.tenantId)
+          jeenuRepository.getTodayIstStats(ctx.tenantId),
+          leadService.listLeads(ctx.tenantId, { closedToday: true, limit: 50 })
         ]);
+        const wonTodayCount = wonTodayPage.items.length;
+        const wonRevenueTodayPaise = wonTodayPage.items.reduce(
+          (acc, item) => acc + (item.dealAmountPaise ? BigInt(item.dealAmountPaise) : 0n),
+          0n
+        );
         const collectedStr = formatPaiseToInr(summary.collectedTodayPaise);
         const overdueStr = formatPaiseToInr(summary.overdueTotalPaise);
         const billedStr = formatPaiseToInr(todayStats.billedTodayPaise);
+        const wonStr = formatPaiseToInr(wonRevenueTodayPaise);
         return {
-          summary: `${ctx.businessName} dashboard: ${todayStats.leadsTodayCount} leads today, ${billedStr} billed, ${collectedStr} collected, ${summary.overdueInvoicesCount} overdue invoices (${overdueStr}).`,
+          summary: `${ctx.businessName} dashboard: ${todayStats.leadsTodayCount} leads today, ${wonTodayCount} deal(s) won today (${wonStr}), ${billedStr} billed, ${collectedStr} collected, ${summary.overdueInvoicesCount} overdue invoices (${overdueStr}).`,
           uiWidget: {
             type: 'DASHBOARD_SUMMARY',
             data: {
               summary,
               leadsTodayCount: todayStats.leadsTodayCount,
+              wonTodayCount,
+              wonRevenueTodayPaise: wonRevenueTodayPaise.toString(),
               billedTodayPaise: todayStats.billedTodayPaise.toString(),
               overdueTotalPaise: summary.overdueTotalPaise.toString(),
               overdueCount: summary.overdueInvoicesCount,

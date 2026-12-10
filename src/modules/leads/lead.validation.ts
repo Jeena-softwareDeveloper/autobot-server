@@ -42,12 +42,17 @@ export const createLeadBodySchema = z.object({
   assignedProfileId: z.string().uuid().optional()
 });
 
+const queryBooleanSchema = z
+  .union([z.boolean(), z.enum(['true', 'false', '1', '0'])])
+  .transform((val) => val === true || val === 'true' || val === '1')
+  .optional();
+
 export const listLeadsQuerySchema = z.object({
   cursor: z.string().uuid().optional(),
   limit: z.coerce.number().int().min(1).max(100).optional(),
   status: z.nativeEnum(LeadStatus).optional(),
-  hasPendingFollowUp: z.coerce.boolean().optional(),
-  closedToday: z.coerce.boolean().optional(),
+  hasPendingFollowUp: queryBooleanSchema,
+  closedToday: queryBooleanSchema,
   sourceCode: z
     .enum([
       'meta_ad',

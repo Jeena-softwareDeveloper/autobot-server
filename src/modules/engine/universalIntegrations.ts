@@ -42,6 +42,8 @@ interface GenericOAuthStatePayload extends Record<string, unknown> {
 
 let ensureTablesPromise: Promise<void> | null = null;
 
+const META_TOKEN_EXTEND_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+
 export async function ensureEngineTablesOnce(): Promise<void> {
   if (!ensureTablesPromise) {
     ensureTablesPromise = (async () => {
@@ -1665,7 +1667,13 @@ export class UniversalIntegrationsService {
         row.expiresAt && row.expiresAt.getTime() - Date.now() < 5 * 60 * 1000
       );
 
-      if (isExpiringSoon && refreshToken && piece.tokenUrl) {
+      if (!refreshToken && isFacebookAuthUrl(piece.authUrl) && accessToken) {
+        const metaResult = await this.extendMetaLongLivedToken(tenantId, piece.appKey, row, accessToken);
+        if (metaResult.needsReauth) {
+          return null;
+        }
+        accessToken = metaResult.accessToken;
+      } else if (isExpiringSoon && refreshToken && piece.tokenUrl) {
         const platform = await this.resolvePlatformCredentials(piece.appKey);
         if (platform.clientId && platform.clientSecret) {
           try {
@@ -1730,6 +1738,82 @@ export class UniversalIntegrationsService {
     }
 
     return null;
+  }
+
+  /**
+   * Meta never issues refresh tokens; long-lived user tokens (~60 days) are extended by
+   * exchanging the still-valid token via `fb_exchange_token`. Tokens without an expiry
+   * (system-user / embedded-signup business tokens) are left untouched.
+   */
+  private async extendMetaLongLivedToken(
+    tenantId: string,
+    appKey: string,
+    row: { id: string; expiresAt: Date | null },
+    accessToken: string
+  ): Promise<{ accessToken: string; refreshed: boolean; needsReauth: boolean; reason?: string }> {
+    if (!row.expiresAt) {
+      return { accessToken, refreshed: false, needsReauth: false };
+    }
+
+    const msLeft = row.expiresAt.getTime() - Date.now();
+    if (msLeft <= 0) {
+      const reason = 'Meta access token expired; reconnect to grant access again';
+      await this.markIntegrationNeedsReauth(tenantId, appKey, reason);
+      return { accessToken, refreshed: false, needsReauth: true, reason };
+    }
+    if (msLeft > META_TOKEN_EXTEND_WINDOW_MS) {
+      return { accessToken, refreshed: false, needsReauth: false };
+    }
+
+    const platform = await this.resolvePlatformCredentials(appKey);
+    if (!platform.clientId || !platform.clientSecret) {
+      return { accessToken, refreshed: false, needsReauth: false };
+    }
+
+    try {
+      const params = new URLSearchParams({
+        grant_type: 'fb_exchange_token',
+        client_id: platform.clientId,
+        client_secret: platform.clientSecret,
+        fb_exchange_token: accessToken
+      });
+      const res = await fetch(
+        `https://graph.facebook.com/v21.0/oauth/access_token?${params.toString()}`,
+        { method: 'GET', signal: AbortSignal.timeout(10000) }
+      );
+      const rawBody = await res.text().catch(() => '');
+      if (!res.ok) {
+        const reason = parseMetaErrorMessage(rawBody) ?? `Meta token extension rejected (${res.status})`;
+        if (res.status === 400 || res.status === 401 || res.status === 403) {
+          await this.markIntegrationNeedsReauth(tenantId, appKey, reason);
+          return { accessToken, refreshed: false, needsReauth: true, reason };
+        }
+        logger.warn({ tenantId, appKey, status: res.status }, 'Meta token extension failed; using current token');
+        return { accessToken, refreshed: false, needsReauth: false };
+      }
+
+      const json = JSON.parse(rawBody) as { access_token?: string; expires_in?: number };
+      if (!json.access_token) {
+        return { accessToken, refreshed: false, needsReauth: false };
+      }
+
+      const expiresAt =
+        typeof json.expires_in === 'number' ? new Date(Date.now() + json.expires_in * 1000) : null;
+      await prisma.tenantIntegration.update({
+        where: { id: row.id },
+        data: {
+          accessTokenEncrypted: encryptSecret(json.access_token),
+          expiresAt,
+          status: OAuthStatus.CONNECTED
+        }
+      });
+      invalidateOAuthCache(tenantId);
+      logger.info({ tenantId, appKey, expiresAt }, 'Extended Meta long-lived access token');
+      return { accessToken: json.access_token, refreshed: true, needsReauth: false };
+    } catch (err) {
+      logger.warn({ err, tenantId, appKey }, 'Meta token extension request failed; using current token');
+      return { accessToken, refreshed: false, needsReauth: false };
+    }
   }
 
   async markIntegrationNeedsReauth(
@@ -1809,6 +1893,24 @@ export class UniversalIntegrationsService {
     });
     if (!row) {
       return { credentials: null, refreshed: false, needsReauth: false };
+    }
+
+    if (!row.refreshTokenEncrypted && isFacebookAuthUrl(piece.authUrl)) {
+      const currentToken = row.accessTokenEncrypted ? decryptSecret(row.accessTokenEncrypted) : null;
+      if (!currentToken) {
+        const reason = 'Meta integration has no stored access token';
+        await this.markIntegrationNeedsReauth(tenantId, piece.appKey, reason);
+        return { credentials: null, refreshed: false, needsReauth: true, reason };
+      }
+      const metaResult = await this.extendMetaLongLivedToken(tenantId, piece.appKey, row, currentToken);
+      if (metaResult.needsReauth) {
+        return { credentials: null, refreshed: false, needsReauth: true, reason: metaResult.reason };
+      }
+      return {
+        credentials: await this.getValidCredentials(tenantId, piece.appKey),
+        refreshed: metaResult.refreshed,
+        needsReauth: false
+      };
     }
 
     const expiresAtMs = row.expiresAt?.getTime() ?? null;

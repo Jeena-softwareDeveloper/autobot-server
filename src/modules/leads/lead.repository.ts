@@ -1,5 +1,6 @@
 import { type LeadStatus, OAuthStatus, Prisma } from '@prisma/client';
 import { prisma } from '../../config/prisma.js';
+import { decryptSecret } from '../../utils/crypto.js';
 import { getIstDateWindow } from '../recovery/recovery.repository.js';
 import type { CreateLeadInput, UpdateLeadInput } from './lead.validation.js';
 import { ensureLeadPipelineTablesOnce } from './leadFollowUp.service.js';
@@ -477,13 +478,16 @@ export class LeadRepository {
     }
 
     const isWinningStatus = input.status === 'WON' || input.status === 'CONVERTED';
+    const wasAlreadyWon = existing.status === 'WON' || existing.status === 'CONVERTED';
     const isLostStatus = input.status === 'LOST';
 
     const updated = await prisma.lead.update({
       where: { id: leadId },
       data: {
         ...(input.status !== undefined ? { status: input.status } : {}),
-        ...(isWinningStatus && !existing.closedAt ? { closedAt: new Date() } : {}),
+        ...(isWinningStatus && (!wasAlreadyWon || !existing.closedAt)
+          ? { closedAt: new Date(), nextFollowUpAt: null }
+          : {}),
         ...(isLostStatus ? { nextFollowUpAt: null } : {}),
         ...(input.aiAutoReply !== undefined ? { aiAutoReply: input.aiAutoReply } : {}),
         ...(input.assignedProfileId !== undefined
@@ -517,11 +521,12 @@ export class LeadRepository {
     await ensureLeadPipelineTablesOnce();
     const existing = await prisma.lead.findFirst({
       where: { id: params.leadId, tenantId: params.tenantId },
-      select: { id: true, closedAt: true, dealAmountPaise: true }
+      select: { id: true, status: true, closedAt: true, dealAmountPaise: true }
     });
     if (!existing) {
       return null;
     }
+    const wasAlreadyWon = existing.status === 'WON' || existing.status === 'CONVERTED';
 
     const now = new Date();
     const isWon = params.outcome === 'CLOSED_WON';
@@ -554,7 +559,7 @@ export class LeadRepository {
           ...(isWon || isLost || isQualified ? { nextFollowUpAt: null } : {}),
           ...(isWon
             ? {
-                closedAt: existing.closedAt ?? now,
+                closedAt: wasAlreadyWon ? (existing.closedAt ?? now) : now,
                 ...(params.dealAmountPaise !== undefined && params.dealAmountPaise !== null
                   ? { dealAmountPaise: params.dealAmountPaise }
                   : {})
@@ -589,6 +594,7 @@ export class LeadRepository {
         id: true,
         tenantId: true,
         externalAccountId: true,
+        accessTokenEncrypted: true,
         metadataJson: true
       }
     });
@@ -619,6 +625,54 @@ export class LeadRepository {
         id: matched.id,
         tenantId: matched.tenantId
       };
+    }
+
+    // Fallback for previously-connected Meta Ads tenants whose stored metadata omitted page IDs:
+    for (const row of metaIntegrations) {
+      if (!row.accessTokenEncrypted) continue;
+      try {
+        const token = decryptSecret(row.accessTokenEncrypted);
+        const res = await fetch(
+          `https://graph.facebook.com/v21.0/me/accounts?fields=id,name&limit=25`,
+          {
+            method: 'GET',
+            headers: { Authorization: `Bearer ${token}` },
+            signal: AbortSignal.timeout(5000)
+          }
+        );
+        if (!res.ok) continue;
+        const json = (await res.json().catch(() => ({}))) as {
+          data?: Array<{ id?: string; name?: string }>;
+        };
+        const pages = (json.data ?? [])
+          .filter((p): p is { id: string; name?: string } => Boolean(p.id))
+          .map((p) => ({ id: p.id, name: p.name ?? p.id }));
+
+        if (pages.some((p) => p.id === externalAccountId)) {
+          const existingMeta =
+            row.metadataJson && typeof row.metadataJson === 'object' && !Array.isArray(row.metadataJson)
+              ? (row.metadataJson as Record<string, unknown>)
+              : {};
+          await prisma.tenantIntegration
+            .update({
+              where: { id: row.id },
+              data: {
+                metadataJson: {
+                  ...existingMeta,
+                  pageId: externalAccountId,
+                  pages
+                } as Prisma.InputJsonValue
+              }
+            })
+            .catch(() => {});
+          return {
+            id: row.id,
+            tenantId: row.tenantId
+          };
+        }
+      } catch {
+        // ignore Graph API timeout/auth mismatch during tenant scan
+      }
     }
 
     return null;

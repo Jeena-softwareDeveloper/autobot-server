@@ -30,10 +30,23 @@ async function fetchMetaJson<T>(
 }
 
 async function resolveMetaProfile(accessToken: string) {
-  const me = await fetchMetaJson<{ id?: string; name?: string }>('/me?fields=id,name', accessToken);
+  const [me, accountsRes] = await Promise.all([
+    fetchMetaJson<{ id?: string; name?: string }>('/me?fields=id,name', accessToken),
+    fetchMetaJson<{ data?: Array<{ id?: string; name?: string }> }>(
+      '/me/accounts?fields=id,name&limit=25',
+      accessToken
+    ).catch(() => ({ data: [] }))
+  ]);
+  const pages = (accountsRes.data ?? [])
+    .filter((p): p is { id: string; name?: string } => Boolean(p.id))
+    .map((p) => ({ id: p.id, name: p.name ?? p.id }));
   return {
     externalAccountId: me.id ?? 'meta_user',
-    accountLabel: me.name ?? 'Meta Business Account'
+    accountLabel: me.name ?? 'Meta Business Account',
+    metadata: {
+      pageId: pages[0]?.id ?? null,
+      pages
+    }
   };
 }
 
@@ -68,14 +81,18 @@ async function loadEnrichedMetaAdsSnapshot(tenantId: string, accessToken?: strin
     prisma.lead.count({
       where: {
         tenantId,
-        source: { code: { in: ['META_ADS', 'meta_ads', 'FACEBOOK_LEADS', 'facebook_leads'] } }
+        source: {
+          code: { in: ['meta_ad', 'META_ADS', 'meta_ads', 'FACEBOOK_LEADS', 'facebook_leads'] }
+        }
       }
     }),
     prisma.lead.count({
       where: {
         tenantId,
-        status: 'HOT',
-        source: { code: { in: ['META_ADS', 'meta_ads', 'FACEBOOK_LEADS', 'facebook_leads'] } }
+        status: { in: ['HOT', 'QUALIFIED'] },
+        source: {
+          code: { in: ['meta_ad', 'META_ADS', 'meta_ads', 'FACEBOOK_LEADS', 'facebook_leads'] }
+        }
       }
     })
   ]);

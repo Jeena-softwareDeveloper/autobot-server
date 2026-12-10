@@ -12,6 +12,7 @@
     "prisma:validate": "prisma validate",
     "prisma:seed": "tsx prisma/seed.ts",
     "audit:apps": "tsx src/scripts/auditIntegrations.ts",
+    "test:v1-pipeline": "tsx src/scripts/testV1Pipeline.ts",
     "test:stage1": "tsx scripts/test-stage1.ts"
   },
   "prisma": {
