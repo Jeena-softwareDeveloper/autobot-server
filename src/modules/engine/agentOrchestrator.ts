@@ -1965,7 +1965,7 @@ function buildCoreTools(
         timeZone: z.string().trim().max(80).optional()
       }),
       execute: async (input) => {
-        const res = runSandboxedAnalysisCode({
+        const res = await runSandboxedAnalysisCode({
           code: String(input['code']),
           data: input['data'],
           timeZone: typeof input['timeZone'] === 'string' ? input['timeZone'] : 'Asia/Kolkata'

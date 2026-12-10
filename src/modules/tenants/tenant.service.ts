@@ -14,8 +14,15 @@ import { logger } from '../../config/logger.js';
 import { prisma } from '../../config/prisma.js';
 import { askDeepSeekJson } from '../../lib/deepseek.js';
 import { AppError } from '../../utils/appError.js';
-import { generateTenantSkillsFromBusiness } from '../jeenu/skillGenerator.service.js';
 import { getIstDateWindow } from '../recovery/recovery.repository.js';
+import {
+  brandToneToAiSystemTone,
+  buildDeterministicPlaybook,
+  computePlaybookFingerprint,
+  intakeToTenantData,
+  resolveBusinessIntake,
+  salesPlaybookSchema
+} from './businessProfile.js';
 import { tenantRepository } from './tenant.repository.js';
 import type {
   CreateTenantInput,
@@ -23,17 +30,82 @@ import type {
   PolishBusinessDetailsInput,
   TenantOnboardingInput,
   UpdateBotConfigInput,
+  UpdateBusinessProfileInput,
+  UpdateSalesPlaybookInput,
   UpdateUpiConfigInput
 } from './tenant.validation.js';
 
 /** Never blocks or fails the caller; workflows import tenant helpers, so load lazily. */
-async function installBusinessBlueprint(tenantId: string): Promise<void> {
-  try {
-    const { blueprintService } = await import('../workflows/blueprint.service.js');
-    await blueprintService.generateAndInstall(tenantId, { personalize: 'background' });
-  } catch (err) {
-    logger.warn({ err, tenantId }, 'Business blueprint install failed');
-  }
+async function runAutoSetup(
+  tenantId: string,
+  options: { ai: 'await' | 'background' | 'off'; forceBlueprint?: boolean }
+) {
+  const { autoSetupTenantBusinessSafe } = await import('./autoSetup.service.js');
+  return autoSetupTenantBusinessSafe(tenantId, options);
+}
+
+const BUSINESS_PROFILE_SELECT = {
+  id: true,
+  businessName: true,
+  businessCategory: true,
+  businessDetails: true,
+  city: true,
+  state: true,
+  upiId: true,
+  productsOrServices: true,
+  priceRange: true,
+  customerType: true,
+  serviceArea: true,
+  targetCustomers: true,
+  primaryGoal: true,
+  customerLanguages: true,
+  brandTone: true,
+  workingHoursJson: true,
+  paymentLink: true,
+  owner: { select: { preferredLanguage: true } }
+} as const;
+
+type BusinessProfileRow = NonNullable<
+  Awaited<ReturnType<typeof prisma.tenant.findUnique<{ where: { id: string }; select: typeof BUSINESS_PROFILE_SELECT }>>>
+>;
+
+function toBusinessProfileDto(row: BusinessProfileRow) {
+  const intake = resolveBusinessIntake(row, row.owner?.preferredLanguage ?? 'auto');
+  return {
+    tenantId: row.id,
+    businessName: row.businessName,
+    industry: row.businessCategory,
+    industryKey: intake.industryKey,
+    businessDetails: row.businessDetails ?? '',
+    city: row.city ?? '',
+    state: row.state ?? '',
+    upiId: row.upiId ?? '',
+    stored: {
+      productsOrServices: row.productsOrServices,
+      priceRange: row.priceRange,
+      customerType: row.customerType,
+      serviceArea: row.serviceArea,
+      targetCustomers: row.targetCustomers,
+      primaryGoal: row.primaryGoal,
+      customerLanguages: row.customerLanguages,
+      brandTone: row.brandTone,
+      workingHours: row.workingHoursJson ?? null,
+      paymentLink: row.paymentLink
+    },
+    effective: {
+      productsOrServices: intake.productsOrServices,
+      priceRange: intake.priceRange,
+      customerType: intake.customerType,
+      serviceArea: intake.serviceArea,
+      targetCustomers: intake.targetCustomers,
+      primaryGoal: intake.primaryGoal,
+      customerLanguages: intake.customerLanguages,
+      brandTone: intake.brandTone,
+      workingHours: intake.workingHours,
+      paymentLink: intake.paymentLink
+    },
+    defaultedFields: intake.defaultedFields
+  };
 }
 
 async function refreshWorkflowGating(tenantId: string): Promise<void> {
@@ -85,11 +157,15 @@ export class TenantService {
     });
     botConfigCache.set(bundle.tenant.id, bundle.botConfig);
 
+    // Deterministic only: AI profile, playbook, chips, blueprint and gated workflows exist from the start.
+    const setup = await runAutoSetup(bundle.tenant.id, { ai: 'off' });
+
     return {
       tenant: bundle.tenant,
       role: bundle.membership.role,
       botConfig: bundle.botConfig,
-      quota: bundle.quota
+      quota: bundle.quota,
+      setup
     };
   }
 
@@ -318,7 +394,17 @@ export class TenantService {
               bankAccountNumber: true,
               bankIfscCode: true,
               onboardingStep: true,
-              onboardingCompleted: true
+              onboardingCompleted: true,
+              productsOrServices: true,
+              priceRange: true,
+              customerType: true,
+              serviceArea: true,
+              targetCustomers: true,
+              primaryGoal: true,
+              customerLanguages: true,
+              brandTone: true,
+              workingHoursJson: true,
+              paymentLink: true
             }
           })
         : Promise.resolve(null)
@@ -357,7 +443,17 @@ export class TenantService {
       bankName: tenant?.bankName ?? '',
       bankAccountHolder: tenant?.bankAccountHolder ?? '',
       bankAccountNumber: tenant?.bankAccountNumber ?? '',
-      bankIfscCode: tenant?.bankIfscCode ?? ''
+      bankIfscCode: tenant?.bankIfscCode ?? '',
+      productsOrServices: tenant?.productsOrServices ?? '',
+      priceRange: tenant?.priceRange ?? '',
+      customerType: tenant?.customerType ?? null,
+      serviceArea: tenant?.serviceArea ?? null,
+      targetCustomers: tenant?.targetCustomers ?? '',
+      primaryGoal: tenant?.primaryGoal ?? null,
+      customerLanguages: tenant?.customerLanguages ?? [],
+      brandTone: tenant?.brandTone ?? null,
+      workingHours: tenant?.workingHoursJson ?? null,
+      paymentLink: tenant?.paymentLink ?? ''
     };
   }
 
@@ -386,6 +482,7 @@ export class TenantService {
       input.bankIfscCode !== undefined
         ? cleanNullable(input.bankIfscCode.toUpperCase())
         : undefined;
+    const intakeData = intakeToTenantData(input);
 
     const saved = await prisma.$transaction(async (tx) => {
       if (input.preferredLanguage !== undefined || input.ownerName !== undefined) {
@@ -443,6 +540,7 @@ export class TenantService {
               ? { bankAccountNumber: cleanNullable(input.bankAccountNumber) }
               : {}),
             ...(nextIfsc !== undefined ? { bankIfscCode: nextIfsc } : {}),
+            ...intakeData,
             ...(input.onboardingStep !== undefined
               ? { onboardingStep: input.onboardingStep }
               : {})
@@ -476,6 +574,7 @@ export class TenantService {
           bankAccountHolder: cleanNullable(input.bankAccountHolder) ?? null,
           bankAccountNumber: cleanNullable(input.bankAccountNumber) ?? null,
           bankIfscCode: nextIfsc ?? null,
+          ...intakeData,
           onboardingStep: input.onboardingStep ?? 1,
           onboardingCompleted: false
         },
@@ -522,11 +621,13 @@ export class TenantService {
       nextBusinessName !== undefined ||
       nextIndustry !== undefined ||
       input.businessDetails !== undefined ||
-      input.preferredLanguage !== undefined;
+      input.preferredLanguage !== undefined ||
+      nextUpiId !== undefined ||
+      Object.keys(intakeData).length > 0;
     if (saved.onboardingCompleted && businessChanged) {
-      void installBusinessBlueprint(saved.id);
-    } else if (saved.onboardingCompleted && nextUpiId !== undefined) {
-      void refreshWorkflowGating(saved.id);
+      void runAutoSetup(saved.id, { ai: 'background' }).then(() =>
+        nextUpiId !== undefined ? refreshWorkflowGating(saved.id) : undefined
+      );
     }
 
     return {
@@ -545,12 +646,18 @@ export class TenantService {
     const { profileId, headerTenantId, input } = params;
     const targetTenantId = await this.resolveOnboardingTenantId(profileId, headerTenantId);
 
+    const intakeData = intakeToTenantData(input);
     const aiTone =
-      input.preferredLanguage === 'en'
-        ? 'formal_english'
-        : input.preferredLanguage === 'ta' || input.preferredLanguage === 'hi'
-          ? 'friendly_local'
-          : 'auto_match';
+      input.brandTone || (input.customerLanguages && input.customerLanguages.length > 0)
+        ? brandToneToAiSystemTone(
+            input.brandTone ?? 'FRIENDLY_LOCAL',
+            input.customerLanguages && input.customerLanguages.length > 0 ? input.customerLanguages : ['en']
+          )
+        : input.preferredLanguage === 'en'
+          ? 'formal_english'
+          : input.preferredLanguage === 'ta' || input.preferredLanguage === 'hi'
+            ? 'friendly_local'
+            : 'auto_match';
 
     const resolvedAddress =
       input.businessAddress?.trim() ||
@@ -610,6 +717,7 @@ export class TenantService {
               ? { bankAccountNumber: input.bankAccountNumber }
               : {}),
             ...(input.bankIfscCode !== undefined ? { bankIfscCode: input.bankIfscCode } : {}),
+            ...intakeData,
             onboardingStep: 3,
             onboardingCompleted: true
           }
@@ -648,6 +756,7 @@ export class TenantService {
             bankAccountHolder: input.bankAccountHolder ?? null,
             bankAccountNumber: input.bankAccountNumber ?? null,
             bankIfscCode: input.bankIfscCode ?? null,
+            ...intakeData,
             onboardingStep: 3,
             onboardingCompleted: true
           }
@@ -681,15 +790,11 @@ export class TenantService {
       return { user, tenant };
     });
 
-    const skills = await generateTenantSkillsFromBusiness(result.tenant.id, {
-      businessName: result.tenant.businessName,
-      industry: result.tenant.businessCategory,
-      businessDetails: result.tenant.businessDetails,
-      preferredLanguage: input.preferredLanguage,
-      currencyCode: input.currencyCode
+    const setup = await runAutoSetup(result.tenant.id, { ai: 'await', forceBlueprint: true });
+    const skills = await prisma.tenantSkill.findMany({
+      where: { tenantId: result.tenant.id },
+      orderBy: { skillKey: 'asc' }
     });
-
-    await installBusinessBlueprint(result.tenant.id);
 
     invalidateProfileCache(profileId);
     invalidateTenantCache(result.tenant.id);
@@ -699,14 +804,138 @@ export class TenantService {
     return {
       user: result.user,
       tenant: result.tenant,
-      skills
+      skills,
+      setup
     };
   }
 
+  async getBusinessProfile(tenantId: string) {
+    const row = await prisma.tenant.findUnique({ where: { id: tenantId }, select: BUSINESS_PROFILE_SELECT });
+    if (!row) {
+      throw AppError.notFound('Tenant not found', 'TENANT_NOT_FOUND');
+    }
+    return toBusinessProfileDto(row);
+  }
+
+  async updateBusinessProfile(tenantId: string, input: UpdateBusinessProfileInput) {
+    const existing = await prisma.tenant.findUnique({
+      where: { id: tenantId },
+      select: { businessName: true, upiPayeeName: true }
+    });
+    if (!existing) {
+      throw AppError.notFound('Tenant not found', 'TENANT_NOT_FOUND');
+    }
+    const nextUpiId = input.upiId === undefined ? undefined : input.upiId.trim() || null;
+    await prisma.tenant.update({
+      where: { id: tenantId },
+      data: {
+        ...(input.businessName !== undefined ? { businessName: input.businessName } : {}),
+        ...(input.industry !== undefined ? { businessCategory: input.industry } : {}),
+        ...(input.businessDetails !== undefined ? { businessDetails: input.businessDetails || null } : {}),
+        ...(input.city !== undefined ? { city: input.city } : {}),
+        ...(input.state !== undefined ? { state: input.state } : {}),
+        ...(nextUpiId !== undefined
+          ? {
+              upiId: nextUpiId,
+              ...(nextUpiId && !existing.upiPayeeName
+                ? { upiPayeeName: input.businessName ?? existing.businessName }
+                : {})
+            }
+          : {}),
+        ...intakeToTenantData(input)
+      }
+    });
+    invalidateTenantCache(tenantId);
+    invalidateDashboardSummaryCache(tenantId);
+
+    const setup = await runAutoSetup(tenantId, { ai: 'background' });
+    if (nextUpiId !== undefined) {
+      await refreshWorkflowGating(tenantId);
+    }
+    return { profile: await this.getBusinessProfile(tenantId), setup };
+  }
+
+  async getAutoSetupSummary(tenantId: string) {
+    const { getAutoSetupSummary } = await import('./autoSetup.service.js');
+    const summary = await getAutoSetupSummary(tenantId);
+    if (!summary) {
+      throw AppError.notFound('Tenant not found', 'TENANT_NOT_FOUND');
+    }
+    return summary;
+  }
+
+  async rerunAutoSetup(tenantId: string) {
+    const setup = await runAutoSetup(tenantId, { ai: 'background', forceBlueprint: true });
+    if (!setup) {
+      throw AppError.internal('Auto-setup could not run. Please try again.', 'AUTO_SETUP_FAILED');
+    }
+    return setup;
+  }
+
+  async getSalesPlaybook(tenantId: string) {
+    const row = await prisma.tenantAiProfile.findUnique({
+      where: { tenantId },
+      select: { salesPlaybookJson: true, playbookSource: true, playbookUserEdited: true, updatedAt: true }
+    });
+    const parsed = salesPlaybookSchema.safeParse(row?.salesPlaybookJson);
+    if (parsed.success && row) {
+      return {
+        playbook: parsed.data,
+        source: row.playbookUserEdited ? 'owner' : row.playbookSource,
+        userEdited: row.playbookUserEdited,
+        updatedAt: row.updatedAt.toISOString()
+      };
+    }
+    const tenant = await prisma.tenant.findUnique({ where: { id: tenantId }, select: BUSINESS_PROFILE_SELECT });
+    if (!tenant) {
+      throw AppError.notFound('Tenant not found', 'TENANT_NOT_FOUND');
+    }
+    return {
+      playbook: buildDeterministicPlaybook(resolveBusinessIntake(tenant, tenant.owner?.preferredLanguage ?? 'auto')),
+      source: 'defaults',
+      userEdited: false,
+      updatedAt: null
+    };
+  }
+
+  async updateSalesPlaybook(tenantId: string, input: UpdateSalesPlaybookInput) {
+    if ('resetToAuto' in input) {
+      await prisma.tenantAiProfile.updateMany({
+        where: { tenantId },
+        data: { playbookUserEdited: false, playbookFingerprint: null }
+      });
+      await runAutoSetup(tenantId, { ai: 'background' });
+      return this.getSalesPlaybook(tenantId);
+    }
+
+    const tenant = await prisma.tenant.findUnique({ where: { id: tenantId }, select: BUSINESS_PROFILE_SELECT });
+    if (!tenant) {
+      throw AppError.notFound('Tenant not found', 'TENANT_NOT_FOUND');
+    }
+    const playbook = { ...input.playbook, persona: { ...input.playbook.persona, name: 'Jeenu' } };
+    const fingerprint = computePlaybookFingerprint(tenant, tenant.owner?.preferredLanguage ?? 'auto');
+    const existingProfile = await prisma.tenantAiProfile.findUnique({ where: { tenantId }, select: { id: true } });
+    if (!existingProfile) {
+      await runAutoSetup(tenantId, { ai: 'off' });
+    }
+    await prisma.tenantAiProfile.update({
+      where: { tenantId },
+      data: {
+        salesPlaybookJson: playbook,
+        playbookFingerprint: fingerprint,
+        playbookSource: 'owner',
+        playbookUserEdited: true
+      }
+    });
+    return this.getSalesPlaybook(tenantId);
+  }
+
   async polishBusinessDetails(params: {
-    tenantId?: string;
+    profileId: string;
+    headerTenantId?: string;
     input: PolishBusinessDetailsInput;
   }): Promise<{ polishedText: string }> {
+    const tenantId = await this.resolveOnboardingTenantId(params.profileId, params.headerTenantId);
     const languageLabel =
       params.input.preferredLanguage === 'auto'
         ? 'the same language used in rawText (English, Tamil, Tanglish, Hindi, or regional Indian language)'
@@ -737,7 +966,7 @@ export class TenantService {
       temperature: 0.2,
       maxTokens: 350,
       schema: polishedBusinessDetailsSchema,
-      tenantId: params.tenantId,
+      tenantId: tenantId ?? undefined,
       operation: 'polish_business_details'
     });
   }

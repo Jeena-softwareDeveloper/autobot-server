@@ -16,9 +16,19 @@ import type {
   PolishBusinessDetailsInput,
   TenantOnboardingInput,
   UpdateBotConfigInput,
+  UpdateBusinessProfileInput,
   UpdateMetaCampaignStatusInput,
+  UpdateSalesPlaybookInput,
   UpdateUpiConfigInput
 } from './tenant.validation.js';
+
+function requireTenantId(request: FastifyRequest): string {
+  const tenantId = request.tenant?.tenantId;
+  if (!tenantId) {
+    throw AppError.forbidden('Tenant context required', 'TENANT_CONTEXT_REQUIRED');
+  }
+  return tenantId;
+}
 
 export class TenantController {
   async createTenant(request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply> {
@@ -113,6 +123,38 @@ export class TenantController {
       throw AppError.forbidden('Tenant context required', 'TENANT_CONTEXT_REQUIRED');
     }
     const result = await tenantService.getDashboardSummary(tenantId);
+    return sendSuccess(reply, result, 200);
+  }
+
+  async getBusinessProfile(request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply> {
+    const result = await tenantService.getBusinessProfile(requireTenantId(request));
+    return sendSuccess(reply, result, 200);
+  }
+
+  async updateBusinessProfile(request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply> {
+    const body = request.body as UpdateBusinessProfileInput;
+    const result = await tenantService.updateBusinessProfile(requireTenantId(request), body);
+    return sendSuccess(reply, result, 200);
+  }
+
+  async getAutoSetupSummary(request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply> {
+    const result = await tenantService.getAutoSetupSummary(requireTenantId(request));
+    return sendSuccess(reply, result, 200);
+  }
+
+  async rerunAutoSetup(request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply> {
+    const result = await tenantService.rerunAutoSetup(requireTenantId(request));
+    return sendSuccess(reply, result, 200);
+  }
+
+  async getSalesPlaybook(request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply> {
+    const result = await tenantService.getSalesPlaybook(requireTenantId(request));
+    return sendSuccess(reply, result, 200);
+  }
+
+  async updateSalesPlaybook(request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply> {
+    const body = request.body as UpdateSalesPlaybookInput;
+    const result = await tenantService.updateSalesPlaybook(requireTenantId(request), body);
     return sendSuccess(reply, result, 200);
   }
 
@@ -263,7 +305,8 @@ export class TenantController {
     const body = request.body as PolishBusinessDetailsInput;
 
     const result = await tenantService.polishBusinessDetails({
-      tenantId: headerTenantId || undefined,
+      profileId,
+      headerTenantId: headerTenantId || undefined,
       input: body
     });
     return sendSuccess(reply, result, 200);
@@ -307,9 +350,15 @@ export class TenantController {
     if (!found) {
       throw AppError.notFound('Uploaded file not found or expired', 'FILE_NOT_FOUND');
     }
+    // Uploads are user-controlled: only inert media renders inline, everything else downloads.
+    const mimeType = found.manifest.mimeType.toLowerCase();
+    const inlineSafe = /^(image\/(png|jpe?g|gif|webp)|video\/(mp4|webm)|audio\/[\w.+-]+|application\/pdf)$/.test(mimeType);
+    const safeName = found.manifest.fileName.replace(/["\\\r\n]/g, '_');
     return reply
-      .header('Content-Type', found.manifest.mimeType)
-      .header('Content-Disposition', `inline; filename="${found.manifest.fileName}"`)
+      .header('Content-Type', inlineSafe ? mimeType : 'application/octet-stream')
+      .header('Content-Disposition', `${inlineSafe ? 'inline' : 'attachment'}; filename="${safeName}"`)
+      .header('X-Content-Type-Options', 'nosniff')
+      .header('Content-Security-Policy', "default-src 'none'; sandbox")
       .send(found.buffer);
   }
 

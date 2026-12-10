@@ -229,6 +229,16 @@ model Tenant {
   bankAccountHolder   String?
   bankAccountNumber   String?
   bankIfscCode        String?
+  productsOrServices  String?    @db.Text
+  priceRange          String?
+  customerType        String?
+  serviceArea         String?
+  targetCustomers     String?
+  primaryGoal         String?
+  customerLanguages   String[]   @default([])
+  brandTone           String?
+  workingHoursJson    Json?
+  paymentLink         String?
   onboardingStep      Int        @default(1)
   onboardingCompleted Boolean    @default(false)
   planStatus          PlanStatus @default(TRIAL)
@@ -828,6 +838,12 @@ model TenantAiProfile {
   growthIdeasJson      Json     @default("{}")
   suggestedAppKeysJson Json     @default("[]")
   generatedByModel     String   @default("deepseek-chat")
+  /// AI sales persona, FAQ, objection handling, HOT/WARM/COLD rules and offer ideas.
+  salesPlaybookJson    Json     @default("{}")
+  playbookFingerprint  String?
+  playbookSource       String   @default("none")
+  playbookUserEdited   Boolean  @default(false)
+  autoSetupAt          DateTime?
   createdAt            DateTime @default(now())
   updatedAt            DateTime @updatedAt
 
@@ -838,15 +854,18 @@ model JeenuChatSession {
   id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   tenantId  String   @db.Uuid
   profileId String   @db.Uuid
-  title     String   @default("New Chat")
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  title      String    @default("New Chat")
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+  /// Set at the IST day rollover or by "Clear Chat"; archived sessions no longer show as bubbles.
+  archivedAt DateTime?
 
   tenant   Tenant             @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   profile  Profile            @relation(fields: [profileId], references: [id], onDelete: Cascade)
   messages JeenuChatMessage[]
 
   @@index([tenantId, profileId, updatedAt(sort: Desc)])
+  @@index([tenantId, profileId, archivedAt])
 }
 
 model JeenuChatMessage {

@@ -3,8 +3,17 @@ import type { KnowledgeDocType, Prisma, TenantAiProfile, TenantSkill } from '@pr
 import { z } from 'zod';
 import { hasEnvOAuthCredentials } from '../engine/universalIntegrations.js';
 import { logger } from '../../config/logger.js';
-import { pgPool, prisma } from '../../config/prisma.js';
+import { prisma } from '../../config/prisma.js';
 import { askDeepSeekJson } from '../../lib/deepseek.js';
+import {
+  BRAND_TONE_LABELS,
+  CUSTOMER_LANGUAGE_LABELS,
+  PRIMARY_GOAL_LABELS,
+  intakeFingerprintPart,
+  mergeQuickActions,
+  resolveBusinessIntake
+} from '../tenants/businessProfile.js';
+import { ensureWorkflowTablesOnce } from '../workflows/workflow.schema.js';
 import {
   loadCompiledCatalogIndex,
   mapActivepiecesCategory
@@ -206,38 +215,9 @@ const unifiedWorkspaceSchema = z.object({
 
 type UnifiedWorkspacePayload = z.infer<typeof unifiedWorkspaceSchema>;
 
-let aiProfileTableInitPromise: Promise<void> | null = null;
 const syncInFlightMap = new Map<string, Promise<TenantAiWorkspaceData>>();
 
-async function ensureAiProfileTableOnce(): Promise<void> {
-  if (!aiProfileTableInitPromise) {
-    aiProfileTableInitPromise = (async () => {
-      await pgPool.query(`
-        CREATE TABLE IF NOT EXISTS "TenantAiProfile" (
-          "id" UUID NOT NULL DEFAULT gen_random_uuid(),
-          "tenantId" UUID NOT NULL,
-          "businessFingerprint" TEXT NOT NULL,
-          "localeKey" TEXT NOT NULL DEFAULT 'auto',
-          "greeting" TEXT NOT NULL,
-          "taskMenuJson" JSONB NOT NULL DEFAULT '[]'::jsonb,
-          "quickActionsJson" JSONB NOT NULL DEFAULT '[]'::jsonb,
-          "growthIdeasJson" JSONB NOT NULL DEFAULT '{}'::jsonb,
-          "suggestedAppKeysJson" JSONB NOT NULL DEFAULT '[]'::jsonb,
-          "generatedByModel" TEXT NOT NULL DEFAULT 'deepseek-chat',
-          "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-          "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-          CONSTRAINT "TenantAiProfile_pkey" PRIMARY KEY ("id"),
-          CONSTRAINT "TenantAiProfile_tenantId_fkey" FOREIGN KEY ("tenantId") REFERENCES "Tenant"("id") ON DELETE CASCADE ON UPDATE CASCADE
-        );
-        CREATE UNIQUE INDEX IF NOT EXISTS "TenantAiProfile_tenantId_key" ON "TenantAiProfile"("tenantId");
-      `);
-    })().catch((err) => {
-      aiProfileTableInitPromise = null;
-      throw err;
-    });
-  }
-  return aiProfileTableInitPromise;
-}
+const ensureAiProfileTableOnce = ensureWorkflowTablesOnce;
 
 function computeBusinessFingerprint(params: {
   businessName: string;
@@ -247,6 +227,7 @@ function computeBusinessFingerprint(params: {
   country?: string | null;
   currencyCode?: string | null;
   preferredLanguage?: string | null;
+  intakePart?: string;
 }): string {
   const raw = [
     'v2',
@@ -256,7 +237,8 @@ function computeBusinessFingerprint(params: {
     (params.city ?? '').trim().toLowerCase(),
     (params.country ?? 'india').trim().toLowerCase(),
     (params.currencyCode ?? 'INR').trim().toUpperCase(),
-    (params.preferredLanguage ?? 'auto').trim().toLowerCase()
+    (params.preferredLanguage ?? 'auto').trim().toLowerCase(),
+    ...(params.intakePart ? [params.intakePart] : [])
   ].join('|');
   return crypto.createHash('sha1').update(raw).digest('hex');
 }
@@ -718,9 +700,9 @@ function hydrateAiProfileRow(
     taskMenu: Array.isArray(row.taskMenuJson)
       ? (row.taskMenuJson as unknown as TenantAiTaskMenuItem[])
       : [],
-    quickActions: Array.isArray(row.quickActionsJson)
-      ? (row.quickActionsJson as unknown as TenantAiQuickActionItem[])
-      : [],
+    quickActions: mergeQuickActions(
+      Array.isArray(row.quickActionsJson) ? (row.quickActionsJson as unknown as TenantAiQuickActionItem[]) : []
+    ),
     growthIdeas:
       row.growthIdeasJson && typeof row.growthIdeasJson === 'object' && !Array.isArray(row.growthIdeasJson)
         ? (row.growthIdeasJson as unknown as {
@@ -755,8 +737,20 @@ export async function syncTenantAiWorkspaceFromBusiness(
         businessCategory: true,
         businessDetails: true,
         city: true,
+        state: true,
         country: true,
         currencyCode: true,
+        upiId: true,
+        productsOrServices: true,
+        priceRange: true,
+        customerType: true,
+        serviceArea: true,
+        targetCustomers: true,
+        primaryGoal: true,
+        customerLanguages: true,
+        brandTone: true,
+        workingHoursJson: true,
+        paymentLink: true,
         owner: { select: { preferredLanguage: true } }
       }
     });
@@ -772,8 +766,10 @@ export async function syncTenantAiWorkspaceFromBusiness(
       city: tenant.city,
       country: tenant.country,
       currencyCode: tenant.currencyCode,
-      preferredLanguage: localeKey
+      preferredLanguage: localeKey,
+      intakePart: intakeFingerprintPart(tenant)
     });
+    const intake = resolveBusinessIntake(tenant, tenant.owner?.preferredLanguage);
 
     if (!options?.force) {
       const existing = await prisma.tenantAiProfile.findUnique({
@@ -824,6 +820,12 @@ export async function syncTenantAiWorkspaceFromBusiness(
       currencyCode: tenant.currencyCode ?? 'INR',
       preferredLanguage: tenant.owner?.preferredLanguage ?? 'auto',
       localeKey,
+      productsOrServices: intake.productsOrServices,
+      priceRange: intake.priceRange,
+      customers: `${intake.customerType}, ${intake.serviceArea}: ${intake.targetCustomers}`,
+      primaryGoal: PRIMARY_GOAL_LABELS[intake.primaryGoal],
+      customerLanguages: intake.customerLanguages.map((l) => CUSTOMER_LANGUAGE_LABELS[l]),
+      brandTone: BRAND_TONE_LABELS[intake.brandTone],
       availableConnectableApps: connectableApps.map(
         (a) => `${a.appKey}: ${a.displayName}${a.description ? ` - ${a.description}` : ''}`
       )
@@ -870,12 +872,14 @@ export async function syncTenantAiWorkspaceFromBusiness(
         : 'rocket'
     }));
 
-    const cleanQuickActions: TenantAiQuickActionItem[] = payload.quickActions.slice(0, 4).map((q, idx) => ({
-      key: (q.key ?? q.label).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || `qa_${idx}`,
-      label: q.label.slice(0, 24),
-      prompt: q.prompt,
-      iconKind: q.iconKind
-    }));
+    const cleanQuickActions: TenantAiQuickActionItem[] = mergeQuickActions(
+      payload.quickActions.slice(0, 4).map((q, idx) => ({
+        key: (q.key ?? q.label).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || `qa_${idx}`,
+        label: q.label.slice(0, 24),
+        prompt: q.prompt,
+        iconKind: q.iconKind
+      }))
+    );
 
     const normalizedSuggestedKeys: string[] = [];
     const seenSuggested = new Set<string>();

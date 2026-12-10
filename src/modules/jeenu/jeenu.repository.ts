@@ -5,7 +5,15 @@ import { ensureEngineTablesOnce } from '../engine/universalIntegrations.js';
 
 const CHAT_HISTORY_RETENTION_MS = 2 * 24 * 60 * 60 * 1000;
 const CHAT_PRUNE_THROTTLE_MS = 5 * 60 * 1000;
+const CARRY_OVER_SCAN_LIMIT = 400;
 import { getIstDateWindow } from '../recovery/recovery.repository.js';
+import {
+  chatClock,
+  istChatDayKey,
+  istChatDayStart,
+  selectPendingCarryOver,
+  type CarryOverCandidate
+} from './chatDay.js';
 import {
   knowledgeRepository,
   type SimilarKnowledgeChunk
@@ -31,6 +39,78 @@ export interface JeenuChatContextData {
   metaConnected: boolean;
   whatsappConnected: boolean;
   upiConnected: boolean;
+}
+
+export interface JeenuChatMessageDto {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  intent: string | null;
+  uiWidget: Record<string, unknown> | null;
+  createdAt: string;
+}
+
+export interface JeenuPendingActionDto {
+  id: string;
+  appKey: string;
+  actionKey: string;
+  previewType: string;
+  title: string;
+  createdAt: string;
+}
+
+export interface JeenuChatHistoryDto {
+  sessionId: string | null;
+  sessions: Array<{
+    id: string;
+    title: string;
+    messageCount: number;
+    lastMessagePreview: string;
+    archived: boolean;
+    updatedAt: string;
+    createdAt: string;
+  }>;
+  messages: JeenuChatMessageDto[];
+  hasMore: boolean;
+  nextCursor: string | null;
+  /** IST calendar date (YYYY-MM-DD) the visible chat belongs to. */
+  dayKey: string;
+  /** Sessions archived by this request because a new IST day started. */
+  rolledOverSessions: number;
+  /** Unfinished cards from archived days, for the Pending Flows pill (never rendered as bubbles). */
+  pendingCarryOver: JeenuChatMessageDto[];
+  /** All of the tenant's PENDING approvals, so none are lost when their chat card is archived. */
+  pendingActions: JeenuPendingActionDto[];
+}
+
+type ChatMessageRow = {
+  id: string;
+  role: string;
+  text: string;
+  intent: string | null;
+  uiWidgetJson: Prisma.JsonValue | null;
+  createdAt: Date;
+};
+
+function toMessageDto(m: ChatMessageRow): JeenuChatMessageDto {
+  return {
+    id: m.id,
+    role: m.role === 'assistant' ? 'assistant' : 'user',
+    text: m.text,
+    intent: m.intent,
+    uiWidget: (m.uiWidgetJson as Record<string, unknown> | null) ?? null,
+    createdAt: m.createdAt.toISOString()
+  };
+}
+
+function pendingActionTitle(actionKey: string, payload: Prisma.JsonValue): string {
+  const inputs =
+    payload && typeof payload === 'object' && !Array.isArray(payload) ? (payload as Record<string, unknown>) : {};
+  for (const key of ['campaignName', 'name', 'subject', 'title']) {
+    const value = inputs[key];
+    if (typeof value === 'string' && value.trim()) return value.trim().slice(0, 120);
+  }
+  return actionKey.replace(/[_-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
 export class JeenuRepository {
@@ -290,7 +370,71 @@ export class JeenuRepository {
   private lastChatPrunedAt = new Map<string, number>();
 
   private getChatRetentionCutoff(): Date {
-    return new Date(Date.now() - CHAT_HISTORY_RETENTION_MS);
+    return new Date(chatClock.now().getTime() - CHAT_HISTORY_RETENTION_MS);
+  }
+
+  /**
+   * Archives the profile's open chat sessions (all of them, or only those last active before
+   * `before`). Raw SQL so the archive stamp does not bump "updatedAt". Only chat bubbles are
+   * affected: workflows, automations, jobs and PendingAgentAction rows are never touched.
+   */
+  private async archiveOpenSessions(
+    tenantId: string,
+    profileId: string,
+    at: Date,
+    before: Date | null
+  ): Promise<number> {
+    await this.ensureJeenuChatTablesOnce();
+    const result = await pgPool.query(
+      `UPDATE "JeenuChatSession"
+          SET "archivedAt" = ($3::timestamptz AT TIME ZONE 'UTC')
+        WHERE "tenantId" = $1::uuid
+          AND "profileId" = $2::uuid
+          AND "archivedAt" IS NULL
+          AND ($4::timestamptz IS NULL OR "updatedAt" < ($4::timestamptz AT TIME ZONE 'UTC'))`,
+      [tenantId, profileId, at.toISOString(), before ? before.toISOString() : null]
+    );
+    return result.rowCount ?? 0;
+  }
+
+  /** Archives sessions from earlier IST days so each morning starts with an empty chat box. */
+  async rolloverChatDay(tenantId: string, profileId: string, at: Date = chatClock.now()): Promise<number> {
+    return this.archiveOpenSessions(tenantId, profileId, at, istChatDayStart(at));
+  }
+
+  /** Manual "Clear Chat": same safe rules as the daily rollover, applied to today's session too. */
+  async clearChat(tenantId: string, profileId: string): Promise<number> {
+    return this.archiveOpenSessions(tenantId, profileId, chatClock.now(), null);
+  }
+
+  private async findOrCreateTodaySession(
+    tx: Prisma.TransactionClient,
+    params: { tenantId: string; profileId: string; sessionId?: string; titleText?: string },
+    at: Date
+  ) {
+    const openToday = {
+      tenantId: params.tenantId,
+      profileId: params.profileId,
+      archivedAt: null,
+      updatedAt: { gte: istChatDayStart(at) }
+    };
+    const requested = params.sessionId
+      ? await tx.jeenuChatSession.findFirst({ where: { id: params.sessionId, ...openToday } })
+      : null;
+    const existing =
+      requested ?? (await tx.jeenuChatSession.findFirst({ where: openToday, orderBy: { updatedAt: 'desc' } }));
+    if (existing) {
+      return existing;
+    }
+    return tx.jeenuChatSession.create({
+      data: {
+        tenantId: params.tenantId,
+        profileId: params.profileId,
+        title: this.deriveSessionTitle(params.titleText),
+        createdAt: at,
+        updatedAt: at
+      }
+    });
   }
 
   async pruneExpiredChatHistory(tenantId?: string, force = false): Promise<{
@@ -363,6 +507,9 @@ export class JeenuRepository {
           );
           CREATE INDEX IF NOT EXISTS "JeenuChatMessage_sessionId_createdAt_idx" ON "JeenuChatMessage"("sessionId", "createdAt" ASC);
           CREATE INDEX IF NOT EXISTS "JeenuChatMessage_tenantId_profileId_createdAt_idx" ON "JeenuChatMessage"("tenantId", "profileId", "createdAt" DESC);
+
+          ALTER TABLE "JeenuChatSession" ADD COLUMN IF NOT EXISTS "archivedAt" TIMESTAMP(3);
+          CREATE INDEX IF NOT EXISTS "JeenuChatSession_tenantId_profileId_archivedAt_idx" ON "JeenuChatSession"("tenantId", "profileId", "archivedAt");
         `);
       })().catch((err) => {
         this.chatTablesInitPromise = null;
@@ -396,45 +543,26 @@ export class JeenuRepository {
     await this.ensureJeenuChatTablesOnce();
     await this.pruneExpiredChatHistory(params.tenantId);
 
-    const cutoff = this.getChatRetentionCutoff();
+    const now = chatClock.now();
+    await this.rolloverChatDay(params.tenantId, params.profileId, now);
     return prisma.$transaction(async (tx) => {
-      let existingSession = await tx.jeenuChatSession.findFirst({
-        where: {
-          ...(params.sessionId ? { id: params.sessionId } : {}),
+      const existingSession = await this.findOrCreateTodaySession(
+        tx,
+        {
           tenantId: params.tenantId,
           profileId: params.profileId,
-          updatedAt: { gte: cutoff }
+          sessionId: params.sessionId,
+          titleText: params.userText
         },
-        orderBy: { updatedAt: 'desc' }
-      });
-
-      if (!existingSession) {
-        existingSession = await tx.jeenuChatSession.findFirst({
-          where: {
-            tenantId: params.tenantId,
-            profileId: params.profileId,
-            updatedAt: { gte: cutoff }
-          },
-          orderBy: { updatedAt: 'desc' }
-        });
-      }
-
-      if (!existingSession) {
-        existingSession = await tx.jeenuChatSession.create({
-          data: {
-            tenantId: params.tenantId,
-            profileId: params.profileId,
-            title: this.deriveSessionTitle(params.userText)
-          }
-        });
-      } else if (existingSession.title === 'New Chat') {
+        now
+      );
+      if (existingSession.title === 'New Chat' || existingSession.title === 'Jeenu Autopilot') {
         await tx.jeenuChatSession.update({
           where: { id: existingSession.id },
-          data: { title: this.deriveSessionTitle(params.userText) }
+          data: { title: this.deriveSessionTitle(params.userText), updatedAt: now }
         });
       }
 
-      const now = new Date();
       const userMsg = await tx.jeenuChatMessage.create({
         data: {
           sessionId: existingSession.id,
@@ -463,7 +591,7 @@ export class JeenuRepository {
 
       await tx.jeenuChatSession.update({
         where: { id: existingSession.id },
-        data: { updatedAt: new Date() }
+        data: { updatedAt: new Date(now.getTime() + 1) }
       });
 
       return {
@@ -491,41 +619,22 @@ export class JeenuRepository {
     await this.ensureJeenuChatTablesOnce();
     await this.pruneExpiredChatHistory(params.tenantId);
 
-    const cutoff = this.getChatRetentionCutoff();
+    const now = chatClock.now();
+    await this.rolloverChatDay(params.tenantId, params.profileId, now);
     return prisma.$transaction(async (tx) => {
       const firstUserText = params.messages.find((m) => m.role === 'user')?.text ?? params.messages[0]?.text;
-      let existingSession = await tx.jeenuChatSession.findFirst({
-        where: {
-          ...(params.sessionId ? { id: params.sessionId } : {}),
+      const existingSession = await this.findOrCreateTodaySession(
+        tx,
+        {
           tenantId: params.tenantId,
           profileId: params.profileId,
-          updatedAt: { gte: cutoff }
+          sessionId: params.sessionId,
+          titleText: firstUserText
         },
-        orderBy: { updatedAt: 'desc' }
-      });
+        now
+      );
 
-      if (!existingSession) {
-        existingSession = await tx.jeenuChatSession.findFirst({
-          where: {
-            tenantId: params.tenantId,
-            profileId: params.profileId,
-            updatedAt: { gte: cutoff }
-          },
-          orderBy: { updatedAt: 'desc' }
-        });
-      }
-
-      if (!existingSession) {
-        existingSession = await tx.jeenuChatSession.create({
-          data: {
-            tenantId: params.tenantId,
-            profileId: params.profileId,
-            title: this.deriveSessionTitle(firstUserText)
-          }
-        });
-      }
-
-      const baseMs = Date.now();
+      const baseMs = now.getTime();
       const messageIds: string[] = [];
       for (let idx = 0; idx < params.messages.length; idx += 1) {
         const entry = params.messages[idx]!;
@@ -547,7 +656,7 @@ export class JeenuRepository {
 
       await tx.jeenuChatSession.update({
         where: { id: existingSession.id },
-        data: { updatedAt: new Date() }
+        data: { updatedAt: new Date(baseMs + params.messages.length) }
       });
 
       return {
@@ -557,6 +666,59 @@ export class JeenuRepository {
     });
   }
 
+  private async loadPendingWork(
+    tenantId: string,
+    profileId: string,
+    cutoff: Date
+  ): Promise<{ pendingCarryOver: JeenuChatMessageDto[]; pendingActions: JeenuPendingActionDto[] }> {
+    await ensureEngineTablesOnce();
+    const [archivedRows, pendingRows] = await Promise.all([
+      prisma.jeenuChatMessage.findMany({
+        where: {
+          tenantId,
+          profileId,
+          createdAt: { gte: cutoff },
+          session: { archivedAt: { not: null } }
+        },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: CARRY_OVER_SCAN_LIMIT
+      }),
+      prisma.pendingAgentAction.findMany({
+        where: { tenantId, status: 'PENDING' },
+        orderBy: { createdAt: 'desc' },
+        take: 25,
+        select: { id: true, appKey: true, actionKey: true, previewType: true, payloadJson: true, createdAt: true }
+      })
+    ]);
+
+    const chronological = [...archivedRows].reverse();
+    const candidates: CarryOverCandidate[] = chronological.map((m) => ({
+      id: m.id,
+      sessionId: m.sessionId,
+      role: m.role,
+      text: m.text,
+      intent: m.intent,
+      uiWidget: (m.uiWidgetJson as Record<string, unknown> | null) ?? null,
+      createdAt: m.createdAt
+    }));
+    const carried = selectPendingCarryOver(candidates, new Set(pendingRows.map((r) => r.id)));
+    const carriedIds = new Set(carried.map((c) => c.id));
+
+    return {
+      pendingCarryOver: chronological
+        .filter((m) => carriedIds.has(m.id))
+        .map(toMessageDto),
+      pendingActions: pendingRows.map((r) => ({
+        id: r.id,
+        appKey: r.appKey,
+        actionKey: r.actionKey,
+        previewType: r.previewType,
+        title: pendingActionTitle(r.actionKey, r.payloadJson),
+        createdAt: r.createdAt.toISOString()
+      }))
+    };
+  }
+
   async getChatHistory(params: {
     tenantId: string;
     profileId: string;
@@ -564,10 +726,12 @@ export class JeenuRepository {
     beforeId?: string;
     limit?: number;
     sessionsLimit?: number;
-  }) {
+  }): Promise<JeenuChatHistoryDto> {
     await this.ensureJeenuChatTablesOnce();
     await this.pruneExpiredChatHistory(params.tenantId);
 
+    const now = chatClock.now();
+    const dayKey = istChatDayKey(now);
     const cutoff = this.getChatRetentionCutoff();
     const pageSize = Math.min(Math.max(params.limit ?? 20, 5), 50);
     const sessionsTake = Math.min(Math.max(params.sessionsLimit ?? 15, 5), 30);
@@ -579,7 +743,8 @@ export class JeenuRepository {
           sessionId: params.sessionId,
           tenantId: params.tenantId,
           profileId: params.profileId,
-          createdAt: { gte: cutoff }
+          createdAt: { gte: cutoff },
+          session: { archivedAt: null }
         },
         cursor: { id: params.beforeId },
         skip: 1,
@@ -593,18 +758,17 @@ export class JeenuRepository {
       return {
         sessionId: params.sessionId,
         sessions: [],
-        messages: sliced.map((m) => ({
-          id: m.id,
-          role: m.role as 'user' | 'assistant',
-          text: m.text,
-          intent: m.intent,
-          uiWidget: (m.uiWidgetJson as Record<string, unknown> | null) ?? null,
-          createdAt: m.createdAt.toISOString()
-        })),
+        messages: sliced.map(toMessageDto),
         hasMore,
-        nextCursor: hasMore ? sliced[0]?.id ?? null : null
+        nextCursor: hasMore ? sliced[0]?.id ?? null : null,
+        dayKey,
+        rolledOverSessions: 0,
+        pendingCarryOver: [],
+        pendingActions: []
       };
     }
+
+    const rolledOverSessions = await this.rolloverChatDay(params.tenantId, params.profileId, now);
 
     const rawSessions = await prisma.jeenuChatSession.findMany({
       where: {
@@ -631,28 +795,36 @@ export class JeenuRepository {
       }
     });
 
+    // Only today's open session is shown as bubbles; archived days stay out of the chat box.
+    const openSessions = rawSessions.filter((s) => s.archivedAt === null);
     const activeSession = params.sessionId
-      ? rawSessions.find((s) => s.id === params.sessionId) ??
+      ? openSessions.find((s) => s.id === params.sessionId) ??
         (await prisma.jeenuChatSession.findFirst({
           where: {
             id: params.sessionId,
             tenantId: params.tenantId,
             profileId: params.profileId,
+            archivedAt: null,
             updatedAt: { gte: cutoff }
           }
-        }))
-      : rawSessions[0] ?? null;
+        })) ??
+        openSessions[0] ??
+        null
+      : openSessions[0] ?? null;
 
-    const latestRows = activeSession
-      ? await prisma.jeenuChatMessage.findMany({
-          where: {
-            sessionId: activeSession.id,
-            createdAt: { gte: cutoff }
-          },
-          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-          take: pageSize + 1
-        })
-      : [];
+    const [latestRows, pendingWork] = await Promise.all([
+      activeSession
+        ? prisma.jeenuChatMessage.findMany({
+            where: {
+              sessionId: activeSession.id,
+              createdAt: { gte: cutoff }
+            },
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+            take: pageSize + 1
+          })
+        : Promise.resolve([]),
+      this.loadPendingWork(params.tenantId, params.profileId, cutoff)
+    ]);
 
     const hasMore = latestRows.length > pageSize;
     const chronological = latestRows.slice(0, pageSize).reverse();
@@ -664,19 +836,16 @@ export class JeenuRepository {
         title: s.title,
         messageCount: s._count.messages,
         lastMessagePreview: s.messages[0]?.text.slice(0, 120) ?? '',
+        archived: s.archivedAt !== null,
         updatedAt: s.updatedAt.toISOString(),
         createdAt: s.createdAt.toISOString()
       })),
-      messages: chronological.map((m) => ({
-        id: m.id,
-        role: m.role as 'user' | 'assistant',
-        text: m.text,
-        intent: m.intent,
-        uiWidget: (m.uiWidgetJson as Record<string, unknown> | null) ?? null,
-        createdAt: m.createdAt.toISOString()
-      })),
+      messages: chronological.map(toMessageDto),
       hasMore,
-      nextCursor: hasMore ? chronological[0]?.id ?? null : null
+      nextCursor: hasMore ? chronological[0]?.id ?? null : null,
+      dayKey,
+      rolledOverSessions,
+      ...pendingWork
     };
   }
 
@@ -692,7 +861,8 @@ export class JeenuRepository {
         sessionId,
         tenantId,
         profileId,
-        createdAt: { gte: cutoff }
+        createdAt: { gte: cutoff },
+        session: { archivedAt: null }
       },
       orderBy: { createdAt: 'desc' },
       take: 8,

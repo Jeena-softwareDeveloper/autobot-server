@@ -72,6 +72,8 @@ export async function jeenuRoutes(app: FastifyInstance): Promise<void> {
       jeenuController.chat.bind(jeenuController)
     );
 
+    authenticatedApp.post('/chat/clear', jeenuController.clearChat.bind(jeenuController));
+
     authenticatedApp.post(
       '/approve',
       {

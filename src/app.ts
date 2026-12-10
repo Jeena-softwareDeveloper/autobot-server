@@ -5,6 +5,7 @@ import multipart from '@fastify/multipart';
 import rateLimit from '@fastify/rate-limit';
 import underPressure from '@fastify/under-pressure';
 import Fastify, { type FastifyBaseLogger, type FastifyInstance } from 'fastify';
+import { corsAllowedOrigins, env } from './config/env.js';
 import { logger } from './config/logger.js';
 import { prisma } from './config/prisma.js';
 import { isQueueReady } from './config/queue.js';
@@ -84,9 +85,21 @@ export async function buildApp(): Promise<FastifyInstance> {
   });
 
   await app.register(helmet);
+  if (corsAllowedOrigins.length === 0 && env.NODE_ENV === 'production') {
+    app.log.warn(
+      'CORS_ALLOWED_ORIGINS is not set; any website can call this API from a browser. Set it to the admin panel origin(s).'
+    );
+  }
   await app.register(cors, {
-    origin: true,
-    credentials: true
+    origin: (origin, callback) => {
+      // Native apps, webhooks and server-to-server calls send no Origin header.
+      if (!origin || corsAllowedOrigins.length === 0) {
+        callback(null, true);
+        return;
+      }
+      callback(null, corsAllowedOrigins.includes(origin.replace(/\/+$/, '')));
+    },
+    credentials: false
   });
   await app.register(compress, {
     global: true,

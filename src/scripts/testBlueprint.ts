@@ -18,6 +18,8 @@ import { pgPool, prisma } from '../config/prisma.js';
 import { boss } from '../config/queue.js';
 import { autopilotService } from '../modules/autopilot/autopilot.service.js';
 import { LEAD_QUEUE_NAMES, leadService } from '../modules/leads/lead.service.js';
+import { autoSetupTenantBusiness, cancelScheduledAutoSetups } from '../modules/tenants/autoSetup.service.js';
+import { tenantService } from '../modules/tenants/tenant.service.js';
 import { blueprintService } from '../modules/workflows/blueprint.service.js';
 import { istAt, istDateAsUtcDate, isIstQuietHours, istParts, nextIstHour, workflowClock } from '../modules/workflows/istTime.js';
 import { ensureWorkflowTablesOnce } from '../modules/workflows/workflow.schema.js';
@@ -28,6 +30,7 @@ import { encryptSecret } from '../utils/crypto.js';
 const DEFER_MS = 24 * 60 * 60 * 1000;
 const PERSONALIZED_MARKER = '[P13N]';
 const AI_MARKER = '[AI]';
+const PLAYBOOK_MARKER = '[PLAYBOOK]';
 
 type CapturedJob = { queue: string; id: string | null; data: unknown; processed: boolean };
 type SentWhatsApp = { phoneNumberId: string; to: string; body: string };
@@ -86,6 +89,15 @@ function personalizationReply(userPrompt: string): Record<string, unknown> {
   };
 }
 
+/** Echoes the deterministic draft back with a marker, like a model that tailored it. */
+function salesPlaybookReply(userPrompt: string): Record<string, unknown> {
+  const marker = 'Draft playbook:\n';
+  const draft = JSON.parse(userPrompt.slice(userPrompt.indexOf(marker) + marker.length)) as {
+    persona: Record<string, unknown> & { role: string };
+  };
+  return { ...draft, persona: { ...draft.persona, name: 'Not Jeenu', role: `${draft.persona.role} ${PLAYBOOK_MARKER}` } };
+}
+
 function installFetchMock(): () => void {
   const realFetch = globalThis.fetch;
   const deepseekEndpoint = `${env.DEEPSEEK_BASE_URL.replace(/\/+$/, '')}/chat/completions`;
@@ -101,6 +113,8 @@ function installFetchMock(): () => void {
       let content: Record<string, unknown> | null = null;
       if (systemPrompt.includes('business blueprint personalization')) {
         content = personalizationReply(userPrompt);
+      } else if (systemPrompt.includes('configuring the WhatsApp sales agent')) {
+        content = salesPlaybookReply(userPrompt);
       } else if (systemPrompt.includes('writing ONE WhatsApp message')) {
         content = { messageText: `Hi there! ${AI_MARKER} Thanks for reaching out. How can we help you today?` };
       }
@@ -519,11 +533,155 @@ async function main(): Promise<void> {
     const dismissed = await autopilotService.act(nbfc.tenantId, nbfc.profileId, hotCard!.id, 'DISMISS');
     check(dismissed.status === 'DISMISSED', 'Owner can dismiss a card', dismissed);
 
+    section('10. Auto-setup: business intake -> tailored AI defaults per tenant');
+    await prisma.tenant.update({
+      where: { id: kirana.tenantId },
+      data: {
+        businessCategory: 'Retail / Kirana',
+        productsOrServices: 'Rice, dal, cooking oil and daily essentials',
+        priceRange: '₹50 – ₹2,000',
+        customerType: 'B2C',
+        serviceArea: 'LOCAL',
+        primaryGoal: 'REPEAT_ORDERS',
+        customerLanguages: ['tanglish', 'en'],
+        brandTone: 'FRIENDLY_LOCAL',
+        workingHoursJson: { days: 'ALL_DAYS', open: '07:00', close: '22:00' }
+      }
+    });
+    await prisma.tenant.update({
+      where: { id: nbfc.tenantId },
+      data: {
+        businessCategory: 'Finance / NBFC',
+        productsOrServices: 'Personal loans and small business loans',
+        priceRange: '₹50,000 – ₹10 lakh',
+        customerType: 'B2C',
+        serviceArea: 'STATE',
+        primaryGoal: 'PAYMENT_RECOVERY',
+        customerLanguages: ['en'],
+        brandTone: 'PROFESSIONAL'
+      }
+    });
+    const [setupKirana, setupNbfc] = await Promise.all([
+      autoSetupTenantBusiness(kirana.tenantId, { ai: 'await' }),
+      autoSetupTenantBusiness(nbfc.tenantId, { ai: 'await' })
+    ]);
+    check(setupKirana?.industryKey === 'retail' && setupNbfc?.industryKey === 'finance', 'Auto-setup resolved each industry', [
+      setupKirana?.industryKey,
+      setupNbfc?.industryKey
+    ]);
+    check(
+      setupKirana?.aiSystemTone === 'friendly_local' && setupNbfc?.aiSystemTone === 'formal_english',
+      'Brand tone mapped onto each BotConfig (friendly local vs formal English)',
+      [setupKirana?.aiSystemTone, setupNbfc?.aiSystemTone]
+    );
+    for (const [label, setup] of [['Kirana', setupKirana], ['NBFC', setupNbfc]] as const) {
+      check(
+        setup?.quickActions.slice(0, 4).map((c) => c.label).join('|') ===
+          "Launch Offer Ad|Follow Up Hot Leads|Send Today's Offer|Check Pending Dues",
+        `${label}: 4 default quick-action chips installed`,
+        setup?.quickActions
+      );
+      check(setup?.dailyBriefing.status === 'ON' && setup.dailyBriefing.hourIst === 9, `${label}: 9 AM IST briefing ON`, setup?.dailyBriefing);
+      check(setup?.aiPhase === 'completed', `${label}: AI tailoring finished before onboarding returns`, setup?.aiPhase);
+    }
+
+    const [profileKirana, profileNbfc] = await Promise.all([
+      prisma.tenantAiProfile.findUniqueOrThrow({ where: { tenantId: kirana.tenantId } }),
+      prisma.tenantAiProfile.findUniqueOrThrow({ where: { tenantId: nbfc.tenantId } })
+    ]);
+    const playbookKirana = profileKirana.salesPlaybookJson as {
+      persona: { name: string; role: string; intro: string };
+      faqs: Array<{ answer: string }>;
+    };
+    const playbookNbfc = profileNbfc.salesPlaybookJson as typeof playbookKirana & {
+      qualification: { hot: string[] };
+    };
+    check(profileKirana.playbookSource === 'ai' && playbookKirana.persona.role.includes(PLAYBOOK_MARKER), 'Kirana playbook tailored by AI', profileKirana.playbookSource);
+    check(playbookKirana.persona.name === 'Jeenu', 'Persona name pinned to Jeenu even if the model renames it', playbookKirana.persona.name);
+    check(
+      playbookKirana.persona.intro.includes('Vanakkam') && playbookKirana.faqs.some((f) => f.answer.includes('Rice, dal')),
+      'Kirana persona speaks Tanglish-first and knows its products',
+      playbookKirana.persona.intro
+    );
+    check(
+      /loan advisor/i.test(playbookNbfc.persona.role) && playbookNbfc.qualification.hot.some((r) => /loan amount/i.test(r)),
+      'NBFC persona is a loan advisor with loan-specific HOT rules',
+      playbookNbfc.persona.role
+    );
+    check(
+      !JSON.stringify(playbookKirana).includes('Kaveri Finance') && !JSON.stringify(playbookNbfc).includes('Sri Murugan'),
+      'No cross-tenant leakage in playbooks',
+      null
+    );
+    const kiranaWorkflowCopy = JSON.stringify(
+      await prisma.workflow.findMany({ where: { tenantId: kirana.tenantId }, select: { nodesJson: true } })
+    );
+    check(!kiranaWorkflowCopy.includes('Kaveri'), 'No NBFC copy inside Kirana workflows', null);
+    const kiranaCadence = await prisma.workflow.findFirstOrThrow({
+      where: { tenantId: kirana.tenantId, templateKey: 'common_lead_cadence' }
+    });
+    check(
+      JSON.stringify(kiranaCadence.nodesJson).includes('{{business.products}}'),
+      'Greeting instruction carries the products placeholder',
+      null
+    );
+
+    const dtoAfter = await blueprintService.getBlueprint(kirana.tenantId);
+    check(
+      dtoAfter?.aiAgent.persona?.name === 'Jeenu' &&
+        dtoAfter.aiAgent.followUpSchedule.map((s) => s.delay).join('|') === 'Instant|+2 hours|+24 hours|+3 days|+7 days',
+      'Blueprint DTO exposes persona + follow-up schedule for the "Jeenu AI Ready" sheet',
+      dtoAfter?.aiAgent
+    );
+    check(
+      dtoAfter?.aiAgent.businessProfile.customerLanguages.join(',') === 'Tanglish,English',
+      'Blueprint DTO shows the owner language choices',
+      dtoAfter?.aiAgent.businessProfile
+    );
+
+    section('11. Auto-setup: owner edits survive re-runs; new tenants start with safe defaults');
+    const edited = await tenantService.getSalesPlaybook(nbfc.tenantId);
+    await tenantService.updateSalesPlaybook(nbfc.tenantId, {
+      playbook: { ...edited.playbook, offerIdeas: ['Owner-written: zero processing fee till Diwali'] }
+    });
+    await tenantService.updateBusinessProfile(nbfc.tenantId, { brandTone: 'URGENT_OFFER' });
+    const afterEdit = await tenantService.getSalesPlaybook(nbfc.tenantId);
+    check(
+      afterEdit.userEdited && afterEdit.playbook.offerIdeas[0]?.startsWith('Owner-written'),
+      'Owner-edited playbook kept after a business profile update',
+      afterEdit
+    );
+    const nbfcBot = await prisma.botConfig.findUniqueOrThrow({ where: { tenantId: nbfc.tenantId } });
+    check(nbfcBot.aiSystemTone === 'auto_match', 'Tone change re-mapped BotConfig', nbfcBot.aiSystemTone);
+
+    const freshProfile = await prisma.profile.create({
+      data: { fullName: 'Blueprint Fresh Owner', email: `blueprint-fresh-${runId}@example.invalid`, preferredLanguage: 'en' }
+    });
+    const fresh = await tenantService.createTenant(freshProfile.id, {
+      businessName: `Fresh Clinic ${runId}`,
+      businessCategory: 'Medical / Clinic'
+    });
+    tenants.push({ profileId: freshProfile.id, tenantId: fresh.tenant.id });
+    check(fresh.setup?.industryKey === 'medical', 'New tenant provisioned with its own blueprint', fresh.setup);
+    check(
+      (fresh.setup?.workflows.waitingForApp ?? 0) > 0 && fresh.setup?.dailyBriefing.status === 'ON',
+      'Channel workflows WAITING_FOR_APP, briefing ON (no WhatsApp yet)',
+      fresh.setup?.workflows
+    );
+    const freshProfileRow = await prisma.tenantAiProfile.findUnique({ where: { tenantId: fresh.tenant.id } });
+    check(freshProfileRow?.playbookSource === 'defaults', 'New tenant has a default playbook without any AI call', freshProfileRow?.playbookSource);
+    const freshOwnRows = await prisma.workflow.count({ where: { tenantId: fresh.tenant.id } });
+    const totalTestRows = await prisma.workflow.count({
+      where: { tenantId: { in: [kirana.tenantId, nbfc.tenantId, fresh.tenant.id] } }
+    });
+    check(freshOwnRows > 0 && totalTestRows > freshOwnRows, 'Each tenant owns its own workflow rows', { freshOwnRows, totalTestRows });
+
     console.log(
       `\n✅ blueprint test PASSED — ${passedChecks} checks, ${sentWhatsApp.length} mocked WhatsApp sends, ` +
         `${blockedRequests.length} other outbound call(s) blocked`
     );
   } finally {
+    cancelScheduledAutoSetups();
     workflowClock.now = realClock;
     restoreQueue?.();
     restoreFetch();

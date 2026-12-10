@@ -1,6 +1,7 @@
 import { OAuthProvider } from '@prisma/client';
 import { z } from 'zod';
 import { UPI_ID_REGEX } from '../../utils/upi.js';
+import { businessIntakeFields, salesPlaybookSchema } from './businessProfile.js';
 
 const GSTIN_REGEX = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/;
 const IFSC_REGEX = /^[A-Z]{4}0[A-Z0-9]{6}$/;
@@ -122,10 +123,27 @@ export const tenantOnboardingBodySchema = z.object({
     .trim()
     .toUpperCase()
     .regex(IFSC_REGEX, 'Enter a valid 11-character IFSC code (e.g. SBIN0001234)')
-    .optional()
+    .optional(),
+  ...businessIntakeFields
 });
 
+/** Autosave runs while the owner is typing, so half-typed intake values are dropped instead of rejected. */
+const f = businessIntakeFields;
+const draftIntakeFields = {
+  productsOrServices: f.productsOrServices.catch(undefined),
+  priceRange: f.priceRange.catch(undefined),
+  customerType: f.customerType.catch(undefined),
+  serviceArea: f.serviceArea.catch(undefined),
+  targetCustomers: f.targetCustomers.catch(undefined),
+  primaryGoal: f.primaryGoal.catch(undefined),
+  customerLanguages: f.customerLanguages.catch(undefined),
+  brandTone: f.brandTone.catch(undefined),
+  workingHours: f.workingHours.catch(undefined),
+  paymentLink: f.paymentLink.catch(undefined)
+};
+
 export const onboardingDraftBodySchema = z.object({
+  ...draftIntakeFields,
   ownerName: z.string().max(120).optional(),
   businessName: z.string().max(160).optional(),
   industry: z.string().max(100).optional(),
@@ -145,6 +163,30 @@ export const onboardingDraftBodySchema = z.object({
   bankIfscCode: z.string().max(16).optional(),
   onboardingStep: z.number().int().min(1).max(3).optional()
 });
+
+export const updateBusinessProfileBodySchema = z
+  .object({
+    businessName: z.string().trim().min(2).max(160).optional(),
+    industry: z.string().trim().min(2).max(100).optional(),
+    businessDetails: z.string().trim().max(3000).optional(),
+    city: z.string().trim().min(2).max(100).optional(),
+    state: z.string().trim().min(2).max(100).optional(),
+    upiId: z
+      .string()
+      .trim()
+      .regex(UPI_ID_REGEX, 'Enter a valid UPI ID (e.g. business@okaxis)')
+      .optional()
+      .or(z.literal('')),
+    ...businessIntakeFields
+  })
+  .refine((data) => Object.values(data).some((v) => v !== undefined), {
+    message: 'At least one business profile field must be provided'
+  });
+
+export const updateSalesPlaybookBodySchema = z.union([
+  z.object({ playbook: salesPlaybookSchema }),
+  z.object({ resetToAuto: z.literal(true) })
+]);
 
 export const polishBusinessDetailsBodySchema = z.object({
   businessName: z.string().trim().min(1).max(160).optional(),
@@ -199,6 +241,8 @@ export type OAuthCallbackQuery = z.infer<typeof oauthCallbackQuerySchema>;
 export type UpdateUpiConfigInput = z.infer<typeof updateUpiConfigBodySchema>;
 export type TenantOnboardingInput = z.infer<typeof tenantOnboardingBodySchema>;
 export type OnboardingDraftInput = z.infer<typeof onboardingDraftBodySchema>;
+export type UpdateBusinessProfileInput = z.infer<typeof updateBusinessProfileBodySchema>;
+export type UpdateSalesPlaybookInput = z.infer<typeof updateSalesPlaybookBodySchema>;
 export type PolishBusinessDetailsInput = z.infer<typeof polishBusinessDetailsBodySchema>;
 export type CreateMetaAdCampaignInput = z.infer<typeof createMetaAdCampaignBodySchema>;
 export type MetaCampaignParams = z.infer<typeof metaCampaignParamsSchema>;

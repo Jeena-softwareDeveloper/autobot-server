@@ -48,6 +48,16 @@ export class JeenuController {
     return sendSuccess(reply, result, 200);
   }
 
+  async clearChat(request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply> {
+    const profileId = request.auth?.profileId;
+    const tenantId = request.tenant?.tenantId;
+    if (!profileId || !tenantId) {
+      throw AppError.forbidden('Tenant context required', 'TENANT_CONTEXT_REQUIRED');
+    }
+    const result = await jeenuService.clearChat(tenantId, profileId);
+    return sendSuccess(reply, result, 200);
+  }
+
   async deleteSession(request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply> {
     const profileId = request.auth?.profileId;
     const tenantId = request.tenant?.tenantId;

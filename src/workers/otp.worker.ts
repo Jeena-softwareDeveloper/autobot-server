@@ -1,5 +1,5 @@
 import type PgBoss from 'pg-boss';
-import { env } from '../config/env.js';
+import { devFixedOtp, env } from '../config/env.js';
 import { logger } from '../config/logger.js';
 import type { OtpDispatchJob } from '../config/queue.js';
 import { sendOtpSms } from '../integrations/fast2smsClient.js';
@@ -9,7 +9,7 @@ export async function processOtpDispatchJobs(
 ): Promise<void> {
   for (const job of jobs) {
     const { sessionId, profileId, phone, otp } = job.data;
-    if (env.NODE_ENV !== 'production' && env.DEV_FIXED_OTP) {
+    if (env.NODE_ENV !== 'production' && devFixedOtp) {
       logger.info({ jobId: job.id, sessionId, profileId }, 'OTP dispatch skipped in dev fixed-OTP mode');
       continue;
     }

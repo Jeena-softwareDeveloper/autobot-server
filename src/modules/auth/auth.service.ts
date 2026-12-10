@@ -3,7 +3,7 @@ import bcrypt from 'bcryptjs';
 import { OAuth2Client } from 'google-auth-library';
 import type { Profile } from '@prisma/client';
 import { invalidateProfileCache, profileCache } from '../../config/cache.js';
-import { env } from '../../config/env.js';
+import { devFixedOtp, env } from '../../config/env.js';
 import { logger } from '../../config/logger.js';
 import { AppError } from '../../utils/appError.js';
 import { generateNumericOtp, hashOtp, verifyOtpHash } from '../../utils/crypto.js';
@@ -204,8 +204,8 @@ export class AuthService {
   }> {
     const smtpConfigured = Boolean(env.SMTP_HOST && env.SMTP_USER && env.SMTP_PASS);
     const code =
-      !smtpConfigured && env.NODE_ENV !== 'production' && env.DEV_FIXED_OTP
-        ? env.DEV_FIXED_OTP
+      !smtpConfigured && env.NODE_ENV !== 'production' && devFixedOtp
+        ? devFixedOtp
         : generateNumericOtp(6);
     const otpHash = hashOtp(code);
     const expiresAt = new Date(Date.now() + EMAIL_OTP_EXPIRY_MS);

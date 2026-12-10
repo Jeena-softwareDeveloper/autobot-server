@@ -5,15 +5,18 @@
   "type": "commonjs",
   "scripts": {
     "dev": "tsx watch src/server.ts",
-    "build": "tsc && node -e \"const fs=require('fs'),p=require('path');for(const d of ['skills','compiled_pieces']){const src=p.join('src/modules/engine',d),dst=p.join('dist/modules/engine',d);if(fs.existsSync(src))fs.cpSync(src,dst,{recursive:true,force:true});}\"",
+    "build": "tsc && node -e \"const fs=require('fs'),p=require('path');for(const d of ['skills','compiled_pieces']){const src=p.join('src/modules/engine',d),dst=p.join('dist/modules/engine',d);if(fs.existsSync(src))fs.cpSync(src,dst,{recursive:true,force:true});}fs.copyFileSync('src/modules/engine/codeModeWorker.cjs','dist/modules/engine/codeModeWorker.cjs');\"",
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
     "prisma:generate": "prisma generate",
     "prisma:validate": "prisma validate",
     "prisma:seed": "tsx prisma/seed.ts",
     "audit:apps": "tsx src/scripts/auditIntegrations.ts",
     "test:v1-pipeline": "tsx src/scripts/testV1Pipeline.ts",
     "test:blueprint": "tsx src/scripts/testBlueprint.ts",
+    "test:chat-reset": "tsx src/scripts/testChatReset.ts",
     "test:stage1": "tsx scripts/test-stage1.ts"
   },
   "prisma": {
@@ -52,8 +55,9 @@
     "pg-boss": "^10.1.5",
     "pino": "^9.6.0",
     "qs": "^6.17.1",
+    "quickjs-emscripten": "^0.32.0",
     "tesseract.js": "^7.0.0",
-    "xlsx": "^0.18.5",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz",
     "zod": "^3.24.2"
   },
   "devDependencies": {
@@ -66,6 +70,7 @@
     "esbuild": "^0.28.2",
     "prisma": "^6.6.0",
     "tsx": "^4.19.3",
-    "typescript": "^5.8.2"
+    "typescript": "^5.8.2",
+    "vitest": "^3.2.7"
   }
 }

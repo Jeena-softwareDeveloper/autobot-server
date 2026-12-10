@@ -58,6 +58,13 @@ export class JeenuService {
     });
   }
 
+  /** Archives every open chat session for this user and returns the fresh (empty) chat state. */
+  async clearChat(tenantId: string, profileId: string) {
+    const archivedSessions = await jeenuRepository.clearChat(tenantId, profileId);
+    const history = await jeenuRepository.getChatHistory({ tenantId, profileId, limit: 20 });
+    return { archivedSessions, history };
+  }
+
   async deleteSession(tenantId: string, profileId: string, sessionId: string) {
     const deleted = await jeenuRepository.deleteChatSession(tenantId, profileId, sessionId);
     return { deleted };

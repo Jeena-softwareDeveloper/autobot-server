@@ -13,7 +13,9 @@ import {
   polishBusinessDetailsBodySchema,
   tenantOnboardingBodySchema,
   updateBotConfigBodySchema,
+  updateBusinessProfileBodySchema,
   updateMetaCampaignStatusBodySchema,
+  updateSalesPlaybookBodySchema,
   updateUpiConfigBodySchema
 } from './tenant.validation.js';
 
@@ -105,6 +107,46 @@ export async function tenantRoutes(app: FastifyInstance): Promise<void> {
       preHandler: [authMiddleware, tenantGuard]
     },
     tenantController.getDashboardSummary.bind(tenantController)
+  );
+
+  app.get(
+    '/business-profile',
+    { preHandler: [authMiddleware, tenantGuard] },
+    tenantController.getBusinessProfile.bind(tenantController)
+  );
+
+  app.patch(
+    '/business-profile',
+    {
+      preHandler: [authMiddleware, tenantGuard, validateRequest({ body: updateBusinessProfileBodySchema })]
+    },
+    tenantController.updateBusinessProfile.bind(tenantController)
+  );
+
+  app.get(
+    '/auto-setup',
+    { preHandler: [authMiddleware, tenantGuard] },
+    tenantController.getAutoSetupSummary.bind(tenantController)
+  );
+
+  app.post(
+    '/auto-setup/rerun',
+    { preHandler: [authMiddleware, tenantGuard] },
+    tenantController.rerunAutoSetup.bind(tenantController)
+  );
+
+  app.get(
+    '/ai-playbook',
+    { preHandler: [authMiddleware, tenantGuard] },
+    tenantController.getSalesPlaybook.bind(tenantController)
+  );
+
+  app.patch(
+    '/ai-playbook',
+    {
+      preHandler: [authMiddleware, tenantGuard, validateRequest({ body: updateSalesPlaybookBodySchema })]
+    },
+    tenantController.updateSalesPlaybook.bind(tenantController)
   );
 
   app.get(

@@ -5,6 +5,17 @@ import { prisma } from '../../config/prisma.js';
 import { sendTextMessage } from '../../integrations/whatsappClient.js';
 import { askDeepSeekJson } from '../../lib/deepseek.js';
 import { buildUpiPaymentUri, formatPaiseToInr } from '../../utils/upi.js';
+import {
+  BRAND_TONE_LABELS,
+  formatWorkingHours,
+  hasStructuredIntake,
+  paymentLineFor,
+  playbookToInstructions,
+  primaryMessageLanguage,
+  resolveBusinessIntake,
+  salesPlaybookSchema,
+  type ResolvedBusinessIntake
+} from '../tenants/businessProfile.js';
 import { consumeQuota } from '../admin/quota.service.js';
 import { tierForAction } from '../autopilot/autonomyPolicy.js';
 import { postAutopilotCard, type AutopilotCardAction } from '../autopilot/autopilot.store.js';
@@ -49,6 +60,8 @@ export interface RunContext {
     upiPayeeName: string | null;
     ownerProfileId: string;
     preferredLanguage: string;
+    intake: ResolvedBusinessIntake;
+    salesInstructions: string | null;
   };
   lead: {
     id: string;
@@ -98,7 +111,20 @@ export async function loadRunContext(run: {
         upiId: true,
         upiPayeeName: true,
         ownerProfileId: true,
-        owner: { select: { preferredLanguage: true } }
+        city: true,
+        state: true,
+        productsOrServices: true,
+        priceRange: true,
+        customerType: true,
+        serviceArea: true,
+        targetCustomers: true,
+        primaryGoal: true,
+        customerLanguages: true,
+        brandTone: true,
+        workingHoursJson: true,
+        paymentLink: true,
+        owner: { select: { preferredLanguage: true } },
+        aiProfile: { select: { salesPlaybookJson: true } }
       }
     }),
     run.leadId
@@ -126,6 +152,9 @@ export async function loadRunContext(run: {
 
   if (!tenant) return null;
   const ctx = asRecord(run.contextJson);
+  const ownerLanguage = tenant.owner?.preferredLanguage ?? 'auto';
+  const intake = resolveBusinessIntake(tenant, ownerLanguage);
+  const playbook = salesPlaybookSchema.safeParse(tenant.aiProfile?.salesPlaybookJson);
 
   return {
     runId: run.id,
@@ -140,7 +169,11 @@ export async function loadRunContext(run: {
       upiId: tenant.upiId,
       upiPayeeName: tenant.upiPayeeName,
       ownerProfileId: tenant.ownerProfileId,
-      preferredLanguage: tenant.owner?.preferredLanguage ?? 'auto'
+      preferredLanguage: hasStructuredIntake(tenant)
+        ? primaryMessageLanguage(intake.customerLanguages, ownerLanguage)
+        : ownerLanguage,
+      intake,
+      salesInstructions: playbook.success ? playbookToInstructions(playbook.data) : null
     },
     lead: lead
       ? {
@@ -187,6 +220,9 @@ export function buildTemplateVars(ctx: RunContext): Record<string, string> {
   const vars: Record<string, string> = {
     'business.name': ctx.tenant.businessName,
     'business.category': ctx.tenant.businessCategory,
+    'business.products': ctx.tenant.intake.productsOrServices,
+    'business.hours': formatWorkingHours(ctx.tenant.intake.workingHours),
+    'business.payLine': paymentLineFor(ctx.tenant.intake),
     'workflow.name': ctx.workflowName
   };
   if (ctx.lead) {
@@ -436,6 +472,9 @@ async function generateAiMessage(ctx: RunContext, node: WorkflowNode, vars: Reco
       userPrompt: [
         `Business: ${ctx.tenant.businessName} (${ctx.tenant.businessCategory})`,
         ctx.tenant.businessDetails ? `About: ${ctx.tenant.businessDetails.slice(0, 600)}` : '',
+        `Sells: ${ctx.tenant.intake.productsOrServices}${ctx.tenant.intake.priceRange ? ` (${ctx.tenant.intake.priceRange})` : ''}`,
+        `Brand tone: ${BRAND_TONE_LABELS[ctx.tenant.intake.brandTone]}`,
+        ctx.tenant.salesInstructions ? `Sales playbook:\n${ctx.tenant.salesInstructions}` : '',
         ctx.lead ? `Customer first name: ${vars['lead.name'] ?? ''}` : '',
         ctx.lead?.aiSummary ? `Notes: ${ctx.lead.aiSummary.slice(0, 300)}` : '',
         `Goal: ${goal}`,

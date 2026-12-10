@@ -1,6 +1,7 @@
 import type { Prisma } from '@prisma/client';
 import { logger } from '../../config/logger.js';
 import { pgPool, prisma } from '../../config/prisma.js';
+import { chatClock, istChatDayStart } from '../jeenu/chatDay.js';
 import { ensureWorkflowTablesOnce } from '../workflows/workflow.schema.js';
 import type { AutonomyTier } from './autonomyPolicy.js';
 
@@ -55,8 +56,15 @@ async function resolveOwnerSession(tenantId: string): Promise<{ sessionId: strin
   });
   if (!tenant) return null;
 
+  // Cards land in today's open session so the 9 AM briefing shows in the fresh morning chat.
+  const now = chatClock.now();
   const latest = await prisma.jeenuChatSession.findFirst({
-    where: { tenantId, profileId: tenant.ownerProfileId },
+    where: {
+      tenantId,
+      profileId: tenant.ownerProfileId,
+      archivedAt: null,
+      updatedAt: { gte: istChatDayStart(now) }
+    },
     orderBy: { updatedAt: 'desc' },
     select: { id: true }
   });
@@ -65,7 +73,13 @@ async function resolveOwnerSession(tenantId: string): Promise<{ sessionId: strin
   }
 
   const created = await prisma.jeenuChatSession.create({
-    data: { tenantId, profileId: tenant.ownerProfileId, title: 'Jeenu Autopilot' },
+    data: {
+      tenantId,
+      profileId: tenant.ownerProfileId,
+      title: 'Jeenu Autopilot',
+      createdAt: now,
+      updatedAt: now
+    },
     select: { id: true }
   });
   return { sessionId: created.id, profileId: tenant.ownerProfileId };

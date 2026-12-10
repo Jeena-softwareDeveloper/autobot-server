@@ -184,7 +184,7 @@ export const WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
       trigger: { type: 'event', event: 'lead.created', filter: { sourceNotIn: COLD_SOURCES } },
       ...leadCadence({
         greetInstruction:
-          'Greet {{lead.name}} warmly, thank them for their interest in {{business.name}}, and ask one simple question about what they need and when.',
+          'Greet {{lead.name}} warmly, thank them for their interest in {{business.name}} ({{business.products}}), and ask one simple question about what they need and when.',
         greetFallback:
           'Hi {{lead.name}}, thanks for your interest in {{business.name}}! What are you looking for, and by when do you need it?',
         nudges: [
@@ -831,15 +831,35 @@ const INDUSTRY_KEYWORDS: Array<{ key: IndustryKey; patterns: RegExp[] }> = [
   { key: 'services', patterns: [/service/i, /agency/i, /consult/i, /salon/i, /coaching/i, /academy/i, /tuition/i, /repair/i, /travel/i, /real estate/i, /studio/i] }
 ];
 
+function matchIndustryKeyword(text: string): IndustryKey | null {
+  if (!text.trim()) return null;
+  for (const { key, patterns } of INDUSTRY_KEYWORDS) {
+    if (patterns.some((p) => p.test(text))) return key;
+  }
+  return null;
+}
+
+/** Onboarding categories that span more than one industry; the free-text details decide. */
+const COMBINED_CATEGORIES: Record<string, { fallback: IndustryKey; allowed: IndustryKey[] | 'any' }> = {
+  'manufacturing / textiles': { fallback: 'manufacturing', allowed: ['textiles', 'manufacturing'] },
+  'real estate / other': { fallback: 'general', allowed: 'any' }
+};
+
+function normalizeCategory(category: string): string {
+  return category.trim().toLowerCase().replace(/\s*[/&]\s*/g, ' / ').replace(/\s+/g, ' ');
+}
+
 /** Category first (it comes from the fixed onboarding list), then free-text details. */
 export function resolveIndustryKey(category: string, details?: string | null): IndustryKey {
-  for (const text of [category, details ?? '']) {
-    if (!text.trim()) continue;
-    for (const { key, patterns } of INDUSTRY_KEYWORDS) {
-      if (patterns.some((p) => p.test(text))) return key;
+  const combined = COMBINED_CATEGORIES[normalizeCategory(category)];
+  if (combined) {
+    const fromDetails = matchIndustryKeyword(details ?? '');
+    if (fromDetails && (combined.allowed === 'any' || combined.allowed.includes(fromDetails))) {
+      return fromDetails;
     }
+    return combined.fallback;
   }
-  return 'general';
+  return matchIndustryKeyword(category) ?? matchIndustryKeyword(details ?? '') ?? 'general';
 }
 
 export function selectTemplatesForIndustry(industry: IndustryKey): WorkflowTemplate[] {

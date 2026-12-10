@@ -7,6 +7,7 @@ import { createEmbeddings } from '../../integrations/embeddingClient.js';
 import { sendTextMessage } from '../../integrations/whatsappClient.js';
 import { consumeQuota } from '../admin/quota.service.js';
 import { getSkillPlaybookInstructions } from '../engine/skillsRegistry.js';
+import { loadTenantSalesInstructions } from '../tenants/salesPlaybook.repository.js';
 import {
   extractWhatsAppClientCredentials,
   universalIntegrations
@@ -88,12 +89,16 @@ export async function processInboxAiReplyJobs(
         return f.customPrompt ? `[${f.category}] ${f.title}: ${f.customPrompt}` : f.title;
       });
 
-    const playbooks = getSkillPlaybookInstructions({
-      requiredKeys: ['automate-whatsapp', 'sales-automator'],
-      industry: tenant.businessCategory,
-      businessDetails: tenant.businessDetails,
-      userMessage: inboundMessageText
-    });
+    const tenantSalesPlaybook = await loadTenantSalesInstructions(tenantId);
+    const playbooks = [
+      ...(tenantSalesPlaybook ? [tenantSalesPlaybook] : []),
+      ...getSkillPlaybookInstructions({
+        requiredKeys: ['automate-whatsapp', 'sales-automator'],
+        industry: tenant.businessCategory,
+        businessDetails: tenant.businessDetails,
+        userMessage: inboundMessageText
+      })
+    ];
 
     const reply = await generateCloserReply({
       tenantId,

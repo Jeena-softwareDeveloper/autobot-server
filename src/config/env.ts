@@ -51,7 +51,8 @@ const envSchema = z.object({
     .regex(/^\+91[6-9]\d{9}$/)
     .optional(),
   SUPER_ADMIN_NAME: z.string().trim().min(1).max(120).optional(),
-  DEV_FIXED_OTP: z.string().regex(/^\d{6}$/).optional()
+  DEV_FIXED_OTP: z.string().regex(/^\d{6}$/).optional(),
+  CORS_ALLOWED_ORIGINS: z.string().trim().optional()
 });
 
 const parsed = envSchema.safeParse(process.env);
@@ -64,3 +65,17 @@ if (!parsed.success) {
 }
 
 export const env = parsed.data;
+
+// NODE_ENV defaults to 'development' when unset, so the fixed OTP additionally
+// requires NODE_ENV to be set explicitly; a production box that forgot NODE_ENV
+// must never accept a static login code.
+const explicitNodeEnv = process.env['NODE_ENV']?.trim();
+export const devFixedOtp: string | undefined =
+  env.DEV_FIXED_OTP && (explicitNodeEnv === 'development' || explicitNodeEnv === 'test')
+    ? env.DEV_FIXED_OTP
+    : undefined;
+
+export const corsAllowedOrigins: string[] = (env.CORS_ALLOWED_ORIGINS ?? '')
+  .split(',')
+  .map((origin) => origin.trim().replace(/\/+$/, ''))
+  .filter((origin) => origin.length > 0);

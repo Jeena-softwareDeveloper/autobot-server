@@ -1868,9 +1868,14 @@ export class UniversalIntegrationsService {
     invalidateOAuthCache(tenantId);
   }
 
+  /**
+   * Refreshes an OAuth2 token through the piece's own `tokenUrl` when it expires within 5 minutes.
+   * `force` refreshes regardless of the stored expiry (used after a provider returns 401).
+   */
   async refreshIntegrationToken(
     tenantId: string,
-    appKey: string
+    appKey: string,
+    options?: { force?: boolean }
   ): Promise<{
     credentials: DecryptedPieceCredentials | null;
     refreshed: boolean;
@@ -1918,7 +1923,8 @@ export class UniversalIntegrationsService {
     }
 
     const expiresAtMs = row.expiresAt?.getTime() ?? null;
-    const expiresSoon = expiresAtMs !== null && expiresAtMs - Date.now() < 5 * 60 * 1000;
+    const expiresSoon =
+      options?.force === true || (expiresAtMs !== null && expiresAtMs - Date.now() < 5 * 60 * 1000);
     if (!expiresSoon) {
       return {
         credentials: await this.getValidCredentials(tenantId, piece.appKey),
