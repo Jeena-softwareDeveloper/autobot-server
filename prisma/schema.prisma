@@ -728,7 +728,7 @@ model TenantMemoryFact {
   tenantId        String   @db.Uuid
   fact            String   @db.Text
   category        String   @default("preference")
-  sourceMessageId String?  @db.Uuid
+  sourceMessageId String?
   supportingQuote String   @db.Text
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt

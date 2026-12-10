@@ -170,6 +170,7 @@ export async function ensureEngineTablesOnce(): Promise<void> {
           CONSTRAINT "TenantMemoryFact_pkey" PRIMARY KEY ("id"),
           CONSTRAINT "TenantMemoryFact_tenantId_fkey" FOREIGN KEY ("tenantId") REFERENCES "Tenant"("id") ON DELETE CASCADE ON UPDATE CASCADE
         );
+        ALTER TABLE "TenantMemoryFact" ADD COLUMN IF NOT EXISTS "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP;
         CREATE INDEX IF NOT EXISTS "TenantMemoryFact_tenantId_createdAt_idx" ON "TenantMemoryFact"("tenantId", "createdAt" DESC);
       `);
     })().catch((err) => {

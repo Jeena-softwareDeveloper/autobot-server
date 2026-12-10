@@ -1647,7 +1647,7 @@ function buildCoreTools(
             payload: rulePayload,
             status: 'EXECUTED',
             resultJson: ledgerResult
-          }).catch(() => {});
+          }).catch(() => { });
 
           return {
               summary: `Activated 24/7 automation "${rulePayload.name}" (${rulePayload.triggerAppKey}.${rulePayload.triggerKey} -> ${rulePayload.actionAppKey}.${rulePayload.actionKey}).`,
@@ -1730,7 +1730,7 @@ function buildCoreTools(
               kind: z.enum(['metrics', 'bars', 'rows', 'callout', 'actions']),
               items: z
                 .array(
-                  z                  .object({
+                  z.object({
                     id: z.string().optional(),
                     label: z.string().optional(),
                     title: z
@@ -2340,7 +2340,7 @@ export class AgentOrchestrator {
       touchedApps,
       isMutation: Boolean(
         capturedWidget &&
-          (capturedWidget.type === 'ACTION_PREVIEW' || capturedWidget.type === 'INVOICE_DRAFT')
+        (capturedWidget.type === 'ACTION_PREVIEW' || capturedWidget.type === 'INVOICE_DRAFT')
       )
     });
 

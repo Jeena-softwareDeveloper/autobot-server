@@ -1,6 +1,7 @@
 import { OAuthProvider, OAuthStatus, type Prisma, type TenantSkill } from '@prisma/client';
 import { invalidateBotConfigCache } from '../../config/cache.js';
 import { pgPool, prisma } from '../../config/prisma.js';
+import { ensureEngineTablesOnce } from '../engine/universalIntegrations.js';
 
 const CHAT_HISTORY_RETENTION_MS = 2 * 24 * 60 * 60 * 1000;
 const CHAT_PRUNE_THROTTLE_MS = 5 * 60 * 1000;
@@ -716,6 +717,7 @@ export class JeenuRepository {
   }
 
   async getTasksHubData(tenantId: string) {
+    await ensureEngineTablesOnce();
     const [pendingRows, ruleRows, historyRows] = await Promise.all([
       prisma.pendingAgentAction.findMany({
         where: { tenantId, status: 'PENDING' },
@@ -742,6 +744,7 @@ export class JeenuRepository {
   }
 
   async listTenantMemories(tenantId: string) {
+    await ensureEngineTablesOnce();
     return prisma.tenantMemoryFact.findMany({
       where: { tenantId },
       orderBy: { createdAt: 'desc' },
@@ -750,6 +753,7 @@ export class JeenuRepository {
   }
 
   async deleteTenantMemory(tenantId: string, memoryId: string): Promise<boolean> {
+    await ensureEngineTablesOnce();
     const res = await prisma.tenantMemoryFact.deleteMany({
       where: { id: memoryId, tenantId }
     });
