@@ -62,6 +62,10 @@ import {
 } from './universalIntegrations.js';
 
 const MAX_AGENT_STEPS = 7;
+// Whole-turn budget; must stay well under the HTTP request timeout so the owner gets a reply, not a 502.
+const AGENT_TIME_BUDGET_MS = 50_000;
+const AGENT_STEP_TIMEOUT_MS = 25_000;
+const AGENT_MIN_STEP_MS = 6_000;
 
 const SMALL_TALK_PATTERN = new RegExp(
   '^(?:hi+|hey+|hello+|helo|hai+|hlo|yo|vanakkam|vanakam|வணக்கம்|namaste|namaskaram|' +
@@ -2253,15 +2257,25 @@ export class AgentOrchestrator {
     const noteFailure = (toolName: string) =>
       toolFailures.set(toolName, (toolFailures.get(toolName) ?? 0) + 1);
 
+    const deadline = Date.now() + AGENT_TIME_BUDGET_MS;
+    const remainingMs = () => deadline - Date.now();
+    let ranOutOfTime = false;
+
     try {
       for (let step = 0; step < MAX_AGENT_STEPS; step += 1) {
+        if (remainingMs() < AGENT_MIN_STEP_MS) {
+          ranOutOfTime = true;
+          logger.warn({ tenantId: input.tenantId, step }, 'Agent loop stopped at time budget');
+          break;
+        }
         const completion = await askDeepSeekWithTools({
           messages,
           tools: deepSeekTools,
           temperature: 0.25,
           maxTokens: 2000,
           tenantId: input.tenantId,
-          operation: `engine.orchestrator.step_${step + 1}`
+          operation: `engine.orchestrator.step_${step + 1}`,
+          timeoutMs: Math.min(AGENT_STEP_TIMEOUT_MS, remainingMs() - 2_000)
         });
 
         if (completion.toolCalls.length === 0) {
@@ -2379,6 +2393,11 @@ export class AgentOrchestrator {
           break;
         }
 
+        if (shouldTerminate && remainingMs() < AGENT_MIN_STEP_MS) {
+          finalText = lastToolSummary;
+          break;
+        }
+
         if (shouldTerminate) {
           const finalizeLangInstruction =
             !context.preferredLanguage || context.preferredLanguage === 'auto'
@@ -2390,7 +2409,9 @@ export class AgentOrchestrator {
             temperature: 0.25,
             maxTokens: 800,
             tenantId: input.tenantId,
-            operation: 'engine.orchestrator.finalize'
+            operation: 'engine.orchestrator.finalize',
+            timeoutMs: Math.max(3_000, remainingMs() - 1_000),
+            maxRetries: 0
           });
           finalText = summaryReply
             .replace(/<[｜|]\s*DSML\s*[｜|][\s\S]*$/gi, '')
@@ -2431,7 +2452,9 @@ export class AgentOrchestrator {
     const replyText =
       sanitizedFinalText ||
       lastToolSummary ||
-      `I am ready to help ${context.tenant.businessName}. What would you like me to run next?`;
+      (ranOutOfTime
+        ? 'This is taking longer than expected, so I paused here. Send the message again and I will continue from this point.'
+        : `I am ready to help ${context.tenant.businessName}. What would you like me to run next?`);
 
     const invalidateScreens = deriveInvalidateScreens({
       tools: Array.from(executedToolsSet),

@@ -55,8 +55,9 @@ export async function buildApp(): Promise<FastifyInstance> {
   const app = Fastify({
     loggerInstance: logger as FastifyBaseLogger,
     trustProxy: true,
-    requestTimeout: 60000,
-    connectionTimeout: 60000
+    // Matches the app's 90s chat timeout; the agent itself stops at ~50s.
+    requestTimeout: 90000,
+    connectionTimeout: 90000
   });
 
   app.addContentTypeParser('application/json', { parseAs: 'buffer' }, (req, body, done) => {
