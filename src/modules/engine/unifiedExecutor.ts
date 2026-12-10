@@ -1,24 +1,36 @@
 import { logger } from '../../config/logger.js';
 import { pgPool } from '../../config/prisma.js';
 import { AppError } from '../../utils/appError.js';
+import { getCompiledPieceMeta, type CompiledActionMeta } from './compiledPieceLoader.js';
 import {
-  getCompiledPieceMeta,
-  type CompiledActionMeta,
-  type CompiledPropMeta
-} from './compiledPieceLoader.js';
+  classifyExecutionError,
+  coercePropsToJsonSchema,
+  coercePropsToPieceSchema,
+  isPlainRecord,
+  type CoercedPropsResult,
+  type UnifiedErrorInfo
+} from './executionSchema.js';
+import { mcpManager } from './mcpManager.js';
 import { universalIntegrations } from './universalIntegrations.js';
 
-export type UnifiedExecutionSource = 'CHAT' | 'AUTOMATION' | 'SCHEDULE' | 'DASHBOARD';
+export {
+  classifyExecutionError,
+  coercePropsToJsonSchema,
+  coercePropsToPieceSchema,
+  type CoercedPropsResult,
+  type UnifiedErrorCode,
+  type UnifiedErrorInfo,
+  type UnifiedRecoveryAction
+} from './executionSchema.js';
 
-export type UnifiedErrorCode =
-  | 'AUTH_EXPIRED'
-  | 'MISSING_REQUIRED_PROP'
-  | 'RATE_LIMIT'
-  | 'UPSTREAM_API_ERROR'
-  | 'UNKNOWN_ACTION'
-  | 'INTEGRATION_NOT_CONNECTED'
-  | 'UNKNOWN_INTEGRATION'
-  | 'INTERNAL_ERROR';
+export type UnifiedExecutionSource = 'CHAT' | 'AUTOMATION' | 'WORKFLOW' | 'SCHEDULE' | 'DASHBOARD' | 'MCP';
+
+/** MCP tools are addressed as `appKey = "mcp:<serverId>"`, `actionKey = <toolName>`. */
+export const MCP_APP_KEY_PREFIX = 'mcp:';
+
+export function mcpAppKey(serverId: string): string {
+  return `${MCP_APP_KEY_PREFIX}${serverId}`;
+}
 
 export interface ExecuteUnifiedActionInput {
   tenantId: string;
@@ -28,22 +40,6 @@ export interface ExecuteUnifiedActionInput {
   source: UnifiedExecutionSource;
   ruleId?: string | null;
 }
-
-export interface CoercedPropsResult {
-  props: Record<string, unknown>;
-  coercedKeys: string[];
-  strippedKeys: string[];
-  missingRequiredKeys: string[];
-}
-
-export interface UnifiedErrorInfo {
-  code: UnifiedErrorCode;
-  statusCode: number;
-  message: string;
-  hint: string;
-}
-
-const REFRESH_WINDOW_MS = 5 * 60 * 1000;
 
 let ensureLogTablePromise: Promise<void> | null = null;
 
@@ -82,103 +78,6 @@ export async function ensureExecutionLogTableOnce(): Promise<void> {
   return ensureLogTablePromise;
 }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-}
-
-function toFiniteNumber(value: unknown): number | undefined {
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    return value;
-  }
-  if (typeof value === 'string') {
-    const trimmed = value.trim().replace(/,/g, '');
-    if (trimmed.length === 0) {
-      return undefined;
-    }
-    const parsed = Number(trimmed);
-    return Number.isFinite(parsed) ? parsed : undefined;
-  }
-  return undefined;
-}
-
-function toBoolean(value: unknown): boolean | undefined {
-  if (typeof value === 'boolean') {
-    return value;
-  }
-  if (typeof value === 'number') {
-    return value === 1 ? true : value === 0 ? false : undefined;
-  }
-  if (typeof value === 'string') {
-    const normalized = value.trim().toLowerCase();
-    if (['true', '1', 'yes', 'on'].includes(normalized)) {
-      return true;
-    }
-    if (['false', '0', 'no', 'off'].includes(normalized)) {
-      return false;
-    }
-  }
-  return undefined;
-}
-
-function coerceValue(prop: CompiledPropMeta | undefined, value: unknown): { value: unknown; coerced: boolean } {
-  if (value === undefined || value === null || !prop) {
-    return { value, coerced: false };
-  }
-
-  switch (prop.type) {
-    case 'NUMBER': {
-      const num = toFiniteNumber(value);
-      return typeof num === 'number' && num !== value ? { value: num, coerced: true } : { value, coerced: false };
-    }
-    case 'CHECKBOX': {
-      const flag = toBoolean(value);
-      return typeof flag === 'boolean' && flag !== value ? { value: flag, coerced: true } : { value, coerced: false };
-    }
-    case 'ARRAY':
-    case 'MULTI_SELECT_DROPDOWN':
-    case 'STATIC_MULTI_SELECT_DROPDOWN': {
-      if (Array.isArray(value)) {
-        return { value, coerced: false };
-      }
-      if (typeof value === 'string') {
-        const parts = value
-          .split(',')
-          .map((part) => part.trim())
-          .filter((part) => part.length > 0);
-        return { value: parts.length > 0 ? parts : [], coerced: true };
-      }
-      if (value && typeof value === 'object') {
-        return { value: [value], coerced: true };
-      }
-      return { value: [value], coerced: true };
-    }
-    case 'JSON': {
-      if (typeof value !== 'string') {
-        return { value, coerced: false };
-      }
-      try {
-        return { value: JSON.parse(value), coerced: true };
-      } catch {
-        return { value, coerced: false };
-      }
-    }
-    case 'DATE_TIME': {
-      if (value instanceof Date) {
-        return { value: value.toISOString(), coerced: true };
-      }
-      if (typeof value === 'number' || typeof value === 'string') {
-        const parsed = new Date(value);
-        if (!Number.isNaN(parsed.getTime())) {
-          return { value: parsed.toISOString(), coerced: true };
-        }
-      }
-      return { value, coerced: false };
-    }
-    default:
-      return { value, coerced: false };
-  }
-}
-
 function findActionMeta(appKey: string, actionKey: string): CompiledActionMeta | null {
   const meta = getCompiledPieceMeta(appKey);
   if (!meta) {
@@ -187,161 +86,21 @@ function findActionMeta(appKey: string, actionKey: string): CompiledActionMeta |
   return meta.actions.find((action) => action.key === actionKey) ?? null;
 }
 
-export function coercePropsToPieceSchema(params: {
-  actionKey: string;
-  rawProps: Record<string, unknown> | null | undefined;
-  actionMeta: CompiledActionMeta | null;
-}): CoercedPropsResult {
-  const input = isPlainRecord(params.rawProps) ? params.rawProps : {};
-  const actionMeta = params.actionMeta;
-  const props: Record<string, unknown> = {};
-  const coercedKeys: string[] = [];
-  const strippedKeys: string[] = [];
-  const missingRequiredKeys: string[] = [];
-
-  if (!actionMeta) {
-    return { props: { ...input }, coercedKeys, strippedKeys, missingRequiredKeys };
-  }
-
-  for (const [key, rawValue] of Object.entries(input)) {
-    const prop = actionMeta.props[key];
-    if (!prop) {
-      strippedKeys.push(key);
-      continue;
-    }
-    if (rawValue === undefined) {
-      continue;
-    }
-    if (rawValue === null && !prop.required) {
-      strippedKeys.push(key);
-      continue;
-    }
-    const { value, coerced } = coerceValue(prop, rawValue);
-    props[key] = value;
-    if (coerced) {
-      coercedKeys.push(key);
-    }
-  }
-
-  for (const [key, prop] of Object.entries(actionMeta.props)) {
-    if (!prop.required || prop.type === 'MARKDOWN') {
-      continue;
-    }
-    if (prop.defaultValue !== undefined && props[key] === undefined) {
-      props[key] = prop.defaultValue;
-      continue;
-    }
-    const value = props[key];
-    const isEmpty =
-      value === undefined ||
-      value === null ||
-      (typeof value === 'string' && value.trim().length === 0) ||
-      (Array.isArray(value) && value.length === 0);
-    if (isEmpty) {
-      missingRequiredKeys.push(key);
-    }
-  }
-
-  return { props, coercedKeys, strippedKeys, missingRequiredKeys };
-}
-
-function statusFromError(err: unknown): number | undefined {
-  if (err instanceof AppError) {
-    return err.statusCode;
-  }
-  if (isPlainRecord(err)) {
-    const response = isPlainRecord(err['response']) ? err['response'] : null;
-    const direct = err['statusCode'] ?? err['status'] ?? response?.['status'];
-    if (typeof direct === 'number') {
-      return direct;
-    }
-    const data = isPlainRecord(err['data']) ? err['data'] : null;
-    if (typeof data?.['status'] === 'number') {
-      return data['status'] as number;
-    }
-  }
-  return undefined;
-}
-
-export function classifyExecutionError(err: unknown): UnifiedErrorInfo {
-  const message = err instanceof Error ? err.message : typeof err === 'string' ? err : 'Unknown execution error';
-  const lower = message.toLowerCase();
-  const status = statusFromError(err);
-
-  if (err instanceof AppError && err.code === 'MISSING_REQUIRED_PROP') {
-    return {
-      code: 'MISSING_REQUIRED_PROP',
-      statusCode: 400,
-      message,
-      hint: 'Ask for the missing value, or pick a default for the required field.'
-    };
-  }
-  if (status === 429 || lower.includes('rate limit') || lower.includes('too many requests')) {
-    return {
-      code: 'RATE_LIMIT',
-      statusCode: 429,
-      message,
-      hint: 'Wait for the provider quota window to reset, then retry.'
-    };
-  }
-  if (
-    status === 401 ||
-    status === 403 ||
-    lower.includes('invalid_grant') ||
-    lower.includes('invalid_token') ||
-    lower.includes('token expired') ||
-    lower.includes('unauthorized') ||
-    lower.includes('reauth')
-  ) {
-    return {
-      code: 'AUTH_EXPIRED',
-      statusCode: 401,
-      message,
-      hint: 'Reconnect this app to refresh its OAuth token.'
-    };
-  }
-  if (status === 400 && (lower.includes('required') || lower.includes('missing'))) {
-    return {
-      code: 'MISSING_REQUIRED_PROP',
-      statusCode: 400,
-      message,
-      hint: 'Add the required action field and retry.'
-    };
-  }
-  if (lower.includes('not connected')) {
-    return {
-      code: 'INTEGRATION_NOT_CONNECTED',
-      statusCode: 400,
-      message,
-      hint: 'Connect this app for the workspace first.'
-    };
-  }
-  if (lower.includes('unknown action') || lower.includes('unknown integration')) {
-    return {
-      code: 'UNKNOWN_ACTION',
-      statusCode: 404,
-      message,
-      hint: 'Choose a valid action from the app catalog.'
-    };
-  }
-  if (status && status >= 400) {
-    return {
-      code: 'UPSTREAM_API_ERROR',
-      statusCode: status,
-      message,
-      hint: 'Check the provider payload and try again.'
-    };
-  }
-  return {
-    code: 'INTERNAL_ERROR',
-    statusCode: 500,
-    message,
-    hint: 'Retry the action; if it fails again, check the server log.'
-  };
-}
-
 function buildAppError(info: UnifiedErrorInfo): AppError {
-  return new AppError(info.statusCode, info.code, `${info.message} — ${info.hint}`, { hint: info.hint });
+  return new AppError(info.statusCode, info.code, `${info.message} — ${info.hint}`, {
+    hint: info.hint,
+    recovery: info.recovery
+  });
+}
+
+function missingPropsError(target: string, coerced: CoercedPropsResult): UnifiedErrorInfo {
+  return {
+    code: 'MISSING_REQUIRED_PROP',
+    statusCode: 400,
+    message: `Missing required props for ${target}: ${coerced.missingRequiredKeys.join(', ')}`,
+    hint: 'Share the missing detail and Jeenu will retry.',
+    recovery: 'ASK_FOR_INPUT'
+  };
 }
 
 async function recordExecution(params: {
@@ -377,41 +136,98 @@ async function recordExecution(params: {
   }
 }
 
+async function fail(
+  input: ExecuteUnifiedActionInput,
+  startedAt: number,
+  info: UnifiedErrorInfo,
+  err?: unknown
+): Promise<never> {
+  await recordExecution({ input, status: 'FAILED', durationMs: Date.now() - startedAt, error: info });
+  logger.warn(
+    { appKey: input.appKey, actionKey: input.actionKey, source: input.source, code: info.code, err },
+    'Unified action execution failed'
+  );
+  if (err instanceof AppError && err.code === info.code) {
+    throw err;
+  }
+  throw buildAppError(info);
+}
+
+function mcpToolErrorText(result: Record<string, unknown>): string {
+  const content = Array.isArray(result['content']) ? result['content'] : [];
+  const text = content
+    .map((part) => (isPlainRecord(part) && typeof part['text'] === 'string' ? part['text'] : ''))
+    .filter(Boolean)
+    .join(' ')
+    .trim();
+  return text || 'MCP tool reported an error';
+}
+
+async function executeMcpTool(
+  input: ExecuteUnifiedActionInput,
+  rawProps: Record<string, unknown>,
+  startedAt: number
+): Promise<Record<string, unknown>> {
+  const serverId = input.appKey.slice(MCP_APP_KEY_PREFIX.length);
+  const tools = await mcpManager.listTenantMcpTools(input.tenantId).catch(() => []);
+  const tool = tools.find((t) => t.serverId === serverId && t.toolName === input.actionKey);
+  const coerced = coercePropsToJsonSchema({ rawProps, schema: tool?.inputSchema ?? null });
+  if (coerced.missingRequiredKeys.length > 0) {
+    return fail(input, startedAt, missingPropsError(`${tool?.serverName ?? 'MCP'}.${input.actionKey}`, coerced));
+  }
+
+  let result: Record<string, unknown>;
+  try {
+    result = await mcpManager.callTenantMcpTool(input.tenantId, serverId, input.actionKey, coerced.props);
+  } catch (err) {
+    return fail(input, startedAt, classifyExecutionError(err, { isMcp: true }), err);
+  }
+  if (result['isError'] === true) {
+    return fail(input, startedAt, classifyExecutionError(new Error(mcpToolErrorText(result)), { isMcp: true }));
+  }
+  await recordExecution({ input, status: 'SUCCESS', durationMs: Date.now() - startedAt, output: result });
+  return result;
+}
+
+/**
+ * The one execution pipeline for chat tool calls, workflows, automation rules, schedules,
+ * live-dashboard buttons and MCP tools:
+ *   1. pre-flight OAuth2 refresh through the piece's `tokenUrl` (persisted encrypted),
+ *   2. schema-driven prop coercion (piece props or MCP JSON Schema),
+ *   3. execution with one forced-refresh retry on 401,
+ *   4. structured error classification with a hint and a recovery action, logged per run.
+ */
 export async function executeUnifiedAction(
   input: ExecuteUnifiedActionInput
 ): Promise<Record<string, unknown>> {
   const startedAt = Date.now();
   const rawProps = isPlainRecord(input.rawProps) ? input.rawProps : {};
 
+  if (input.appKey.startsWith(MCP_APP_KEY_PREFIX)) {
+    return executeMcpTool(input, rawProps, startedAt);
+  }
+
   const resolved = universalIntegrations.resolvePiece(input.appKey);
   if (!resolved) {
-    const info: UnifiedErrorInfo = {
+    return fail(input, startedAt, {
       code: 'UNKNOWN_INTEGRATION',
       statusCode: 404,
       message: `Unknown integration: ${input.appKey}`,
-      hint: 'Pick an app from the catalog.'
-    };
-    await recordExecution({ input, status: 'FAILED', durationMs: 0, error: info });
-    throw buildAppError(info);
+      hint: 'Pick an app from the catalog.',
+      recovery: 'PICK_ANOTHER_ACTION'
+    });
   }
 
-  // 1. Automatic pre-flight OAuth2 refresh
   try {
     const preflight = await universalIntegrations.refreshIntegrationToken(input.tenantId, resolved.appKey);
     if (preflight.needsReauth) {
-      const info: UnifiedErrorInfo = {
+      return fail(input, startedAt, {
         code: 'AUTH_EXPIRED',
         statusCode: 401,
         message: preflight.reason ?? 'OAuth token expired and could not be refreshed',
-        hint: 'Reconnect this app to grant access again.'
-      };
-      await recordExecution({
-        input,
-        status: 'FAILED',
-        durationMs: Date.now() - startedAt,
-        error: info
+        hint: 'Reconnect this app to refresh access.',
+        recovery: 'RECONNECT_APP'
       });
-      throw buildAppError(info);
     }
   } catch (err) {
     if (err instanceof AppError && err.code === 'AUTH_EXPIRED') {
@@ -420,63 +236,46 @@ export async function executeUnifiedAction(
     logger.warn({ err, appKey: resolved.appKey, tenantId: input.tenantId }, 'Pre-flight token refresh failed');
   }
 
-  // 2. Schema-driven prop coercion
   const actionMeta = findActionMeta(resolved.appKey, input.actionKey);
-  const coerced = coercePropsToPieceSchema({
-    actionKey: input.actionKey,
-    rawProps,
-    actionMeta
-  });
-
+  const coerced = coercePropsToPieceSchema({ actionKey: input.actionKey, rawProps, actionMeta });
   if (coerced.missingRequiredKeys.length > 0) {
-    const info: UnifiedErrorInfo = {
-      code: 'MISSING_REQUIRED_PROP',
-      statusCode: 400,
-      message: `Missing required props for ${resolved.appKey}.${input.actionKey}: ${coerced.missingRequiredKeys.join(', ')}`,
-      hint: 'Ask for the missing value, then retry.'
-    };
-    await recordExecution({
-      input,
-      status: 'FAILED',
-      durationMs: Date.now() - startedAt,
-      error: info
-    });
-    throw buildAppError(info);
+    return fail(input, startedAt, missingPropsError(`${resolved.appKey}.${input.actionKey}`, coerced));
   }
 
-  // 3. Execute and classify errors
+  const run = () =>
+    universalIntegrations.executeAction(input.tenantId, resolved.appKey, input.actionKey, coerced.props);
+
   try {
-    const result = await universalIntegrations.executeAction(
-      input.tenantId,
-      resolved.appKey,
-      input.actionKey,
-      coerced.props
-    );
-    const durationMs = Date.now() - startedAt;
-    await recordExecution({ input, status: 'SUCCESS', durationMs, output: result });
+    const result = await run();
+    await recordExecution({ input, status: 'SUCCESS', durationMs: Date.now() - startedAt, output: result });
     return result;
-  } catch (err) {
-    const info = classifyExecutionError(err);
+  } catch (firstErr) {
+    let err: unknown = firstErr;
+    let info = classifyExecutionError(err);
+
+    // The stored expiry can be wrong (revoked/rotated token): refresh once and retry before giving up.
+    if (info.code === 'AUTH_EXPIRED' && info.statusCode === 401) {
+      const refreshed = await universalIntegrations
+        .refreshIntegrationToken(input.tenantId, resolved.appKey, { force: true })
+        .catch(() => null);
+      if (refreshed?.refreshed) {
+        try {
+          const result = await run();
+          await recordExecution({ input, status: 'SUCCESS', durationMs: Date.now() - startedAt, output: result });
+          return result;
+        } catch (retryErr) {
+          err = retryErr;
+          info = classifyExecutionError(retryErr);
+        }
+      }
+    }
+
     if (info.code === 'AUTH_EXPIRED') {
       await universalIntegrations
         .markIntegrationNeedsReauth(input.tenantId, resolved.appKey, info.message)
         .catch(() => undefined);
     }
-    await recordExecution({ input, status: 'FAILED', durationMs: Date.now() - startedAt, error: info });
-    logger.warn(
-      {
-        appKey: resolved.appKey,
-        actionKey: input.actionKey,
-        source: input.source,
-        code: info.code,
-        err
-      },
-      'Unified action execution failed'
-    );
-    if (err instanceof AppError && err.code === info.code) {
-      throw err;
-    }
-    throw buildAppError(info);
+    return fail(input, startedAt, info, err);
   }
 }
 
@@ -496,6 +295,7 @@ export interface ExecutionLogRow {
 
 export async function listRecentExecutions(params: {
   tenantId?: string;
+  appKey?: string;
   status?: 'SUCCESS' | 'FAILED';
   limit?: number;
 }): Promise<ExecutionLogRow[]> {
@@ -505,6 +305,10 @@ export async function listRecentExecutions(params: {
   if (params.tenantId) {
     values.push(params.tenantId);
     where.push(`"tenantId" = $${values.length}`);
+  }
+  if (params.appKey) {
+    values.push(params.appKey);
+    where.push(`"appKey" = $${values.length}`);
   }
   if (params.status) {
     values.push(params.status);

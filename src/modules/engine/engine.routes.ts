@@ -13,6 +13,7 @@ import {
   invalidateAppLiveDashboardCache
 } from './appLiveDashboard.service.js';
 import { mcpManager } from './mcpManager.js';
+import { executeUnifiedAction } from './unifiedExecutor.js';
 import { universalIntegrations } from './universalIntegrations.js';
 
 const appKeyParamsSchema = z.object({
@@ -157,12 +158,13 @@ export async function integrationRoutes(app: FastifyInstance): Promise<void> {
         }
         const params = request.params as z.infer<typeof appKeyParamsSchema>;
         const body = request.body as z.infer<typeof liveActionBodySchema>;
-        const result = await universalIntegrations.executeAction(
+        const result = await executeUnifiedAction({
           tenantId,
-          params.appKey,
-          body.actionKey,
-          body.inputs ?? {}
-        );
+          appKey: params.appKey,
+          actionKey: body.actionKey,
+          rawProps: body.inputs ?? {},
+          source: 'DASHBOARD'
+        });
         invalidateAppLiveDashboardCache(tenantId, params.appKey);
         const dashboard = await appLiveDashboardService.getAppLiveDashboard(
           tenantId,
@@ -222,12 +224,13 @@ export async function integrationRoutes(app: FastifyInstance): Promise<void> {
         }
         const params = request.params as z.infer<typeof executeActionParamsSchema>;
         const body = request.body as Record<string, unknown>;
-        const result = await universalIntegrations.executeAction(
+        const result = await executeUnifiedAction({
           tenantId,
-          params.appKey,
-          params.actionKey,
-          body
-        );
+          appKey: params.appKey,
+          actionKey: params.actionKey,
+          rawProps: body,
+          source: 'DASHBOARD'
+        });
         return sendSuccess(reply, result, 200);
       }
     );

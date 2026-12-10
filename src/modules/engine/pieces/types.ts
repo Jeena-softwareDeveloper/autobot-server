@@ -1,3 +1,4 @@
+import type { OAuthProvider } from '@prisma/client';
 import type { z } from 'zod';
 
 export type PieceAuthType = 'OAUTH2' | 'API_KEY' | 'SECRET_TEXT' | 'CUSTOM';
@@ -46,6 +47,8 @@ export interface EnginePieceDefinition {
   appKey: string;
   displayName: string;
   description: string;
+  /** One-line value prop shown on the app card. */
+  tagline?: string;
   category: PieceCategory;
   authType: PieceAuthType;
   authUrl?: string;
@@ -54,6 +57,8 @@ export interface EnginePieceDefinition {
   extraAuthParams?: Record<string, string>;
   credentialFields?: PieceCredentialField[];
   actions: PieceActionDefinition[];
+  /** Pre-vault `OAuthConnection` row that older modules still read; kept in sync on connect/disconnect. */
+  legacyOAuthProvider?: OAuthProvider;
   resolveAccountInfo?: (
     accessToken: string,
     extraMetadata?: Record<string, unknown>

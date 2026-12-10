@@ -1,6 +1,8 @@
 import { logger } from '../../config/logger.js';
 import { prisma } from '../../config/prisma.js';
 import { formatPaiseToInr } from '../../utils/upi.js';
+import { getCompiledPieceMeta } from '../engine/compiledPieceLoader.js';
+import { getEnginePiece } from '../engine/pieces/index.js';
 import { executeUnifiedAction } from '../engine/unifiedExecutor.js';
 import { universalIntegrations } from '../engine/universalIntegrations.js';
 import { istDateAsUtcDate, istParts } from '../workflows/istTime.js';
@@ -192,7 +194,10 @@ export async function detectIntegrationHealth(tenantId: string, now: Date): Prom
         }
       }
     }
-    const appName = integration.appKey === 'meta_ads' ? 'Meta Ads' : integration.appKey === 'whatsapp' ? 'WhatsApp' : integration.appKey;
+    const appName =
+      getEnginePiece(integration.appKey)?.displayName ??
+      getCompiledPieceMeta(integration.appKey)?.displayName ??
+      integration.appKey;
     const expired = integration.status !== 'CONNECTED' || (integration.expiresAt && integration.expiresAt < now);
     drafts.push({
       priority: 3,
@@ -200,7 +205,7 @@ export async function detectIntegrationHealth(tenantId: string, now: Date): Prom
       tier: 'INFO',
       title: expired ? `${appName} disconnected — automations paused` : `${appName} login expires soon`,
       body: expired
-        ? `Reconnect ${appName} so your leads and WhatsApp automations keep running.`
+        ? `Reconnect ${appName} so the automations that use it keep running.`
         : `Jeenu could not extend the ${appName} login automatically. Reconnect in one tap to avoid a break.`,
       dedupeKey: `health:${integration.appKey}:${istParts(now).dateKey}`,
       actions: [

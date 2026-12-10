@@ -42,6 +42,10 @@ interface GenericOAuthStatePayload extends Record<string, unknown> {
 
 let ensureTablesPromise: Promise<void> | null = null;
 
+const LEGACY_PROVIDER_BY_APP = new Map<string, OAuthProvider>(
+  ALL_ENGINE_PIECES.flatMap((p) => (p.legacyOAuthProvider ? [[p.appKey, p.legacyOAuthProvider] as const] : []))
+);
+
 const META_TOKEN_EXTEND_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
 export async function ensureEngineTablesOnce(): Promise<void> {
@@ -902,6 +906,8 @@ export class UniversalIntegrationsService {
         hasPlatformCredentials,
         isSuggested: suggestedRank !== undefined,
         suggestionRank: suggestedRank ?? null,
+        isCore: resolved.kind === 'curated',
+        tagline: resolved.kind === 'curated' ? resolved.piece.tagline ?? null : null,
         connected,
         skillEnabled,
         externalAccountId,
@@ -1218,9 +1224,8 @@ export class UniversalIntegrationsService {
         }
       });
 
-      if (piece.appKey === 'meta_ads' || piece.appKey === 'whatsapp') {
-        const legacyProvider =
-          piece.appKey === 'meta_ads' ? OAuthProvider.META_ADS : OAuthProvider.WHATSAPP_CLOUD;
+      const legacyProvider = LEGACY_PROVIDER_BY_APP.get(piece.appKey);
+      if (legacyProvider) {
         await prisma.oAuthConnection.upsert({
           where: {
             tenantId_provider: {
@@ -1440,7 +1445,7 @@ export class UniversalIntegrationsService {
       prisma.tenantIntegration.findMany({
         where: {
           tenantId,
-          appKey: { in: ['meta_ads', 'whatsapp'] }
+          appKey: { in: [...LEGACY_PROVIDER_BY_APP.keys()] }
         }
       })
     ]);
@@ -1450,9 +1455,8 @@ export class UniversalIntegrationsService {
     );
 
     for (const v of vaultRows) {
-      const provider =
-        v.appKey === 'meta_ads' ? OAuthProvider.META_ADS : OAuthProvider.WHATSAPP_CLOUD;
-      if (!byProvider.has(provider)) {
+      const provider = LEGACY_PROVIDER_BY_APP.get(v.appKey);
+      if (provider && !byProvider.has(provider)) {
         byProvider.set(provider, {
           id: v.id,
           tenantId: v.tenantId,
@@ -1492,9 +1496,10 @@ export class UniversalIntegrationsService {
     });
 
     let legacyCount = 0;
-    if (piece.appKey === 'meta_ads') {
+    const legacyProvider = LEGACY_PROVIDER_BY_APP.get(piece.appKey);
+    if (legacyProvider) {
       const res = await prisma.oAuthConnection.updateMany({
-        where: { tenantId, provider: OAuthProvider.META_ADS },
+        where: { tenantId, provider: legacyProvider },
         data: {
           status: OAuthStatus.DISCONNECTED,
           accessTokenEncrypted: '',
@@ -1503,26 +1508,16 @@ export class UniversalIntegrationsService {
         }
       });
       legacyCount += res.count;
-    } else if (piece.appKey === 'whatsapp') {
-      const [waRes, oauthRes] = await Promise.all([
-        prisma.whatsAppConnection.updateMany({
-          where: { tenantId },
-          data: {
-            status: OAuthStatus.DISCONNECTED,
-            accessTokenEncrypted: ''
-          }
-        }),
-        prisma.oAuthConnection.updateMany({
-          where: { tenantId, provider: OAuthProvider.WHATSAPP_CLOUD },
-          data: {
-            status: OAuthStatus.DISCONNECTED,
-            accessTokenEncrypted: '',
-            refreshTokenEncrypted: null,
-            expiresAt: null
-          }
-        })
-      ]);
-      legacyCount += waRes.count + oauthRes.count;
+    }
+    if (legacyProvider === OAuthProvider.WHATSAPP_CLOUD) {
+      const waRes = await prisma.whatsAppConnection.updateMany({
+        where: { tenantId },
+        data: {
+          status: OAuthStatus.DISCONNECTED,
+          accessTokenEncrypted: ''
+        }
+      });
+      legacyCount += waRes.count;
     }
 
     if (updated.count === 0 && legacyCount === 0) {

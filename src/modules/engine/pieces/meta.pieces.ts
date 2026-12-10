@@ -1,3 +1,4 @@
+import { OAuthProvider } from '@prisma/client';
 import { z } from 'zod';
 import { prisma } from '../../../config/prisma.js';
 import { whatsappService } from '../../whatsapp/whatsapp.service.js';
@@ -248,11 +249,13 @@ export const metaAdsPiece: EnginePieceDefinition = {
   appKey: 'meta_ads',
   displayName: 'Meta Ads',
   description: 'Create, launch, pause, and monitor Facebook & Instagram Ad campaigns.',
+  tagline: 'Capture instant ad leads into Jeenu CRM',
   category: 'MARKETING',
   authType: 'OAUTH2',
   authUrl: 'https://www.facebook.com/v21.0/dialog/oauth',
   tokenUrl: 'https://graph.facebook.com/v21.0/oauth/access_token',
   scopes: ['ads_read', 'ads_management', 'business_management'],
+  legacyOAuthProvider: OAuthProvider.META_ADS,
   resolveAccountInfo: async (accessToken) => {
     const me = await resolveMetaProfile(accessToken);
     try {
@@ -463,11 +466,13 @@ export const whatsappPiece: EnginePieceDefinition = {
   appKey: 'whatsapp',
   displayName: 'WhatsApp Business',
   description: 'Send WhatsApp Cloud API messages and automated customer outreach.',
+  tagline: 'AI qualification & auto follow-up to sale',
   category: 'COMMUNICATION',
   authType: 'OAUTH2',
   authUrl: 'https://www.facebook.com/v21.0/dialog/oauth',
   tokenUrl: 'https://graph.facebook.com/v21.0/oauth/access_token',
   scopes: ['whatsapp_business_management', 'whatsapp_business_messaging'],
+  legacyOAuthProvider: OAuthProvider.WHATSAPP_CLOUD,
   actions: [
     {
       key: 'send_text_message',

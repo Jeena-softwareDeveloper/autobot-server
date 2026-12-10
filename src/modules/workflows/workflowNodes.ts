@@ -762,7 +762,7 @@ export async function executeWorkflowNode(
         appKey,
         actionKey,
         rawProps: props,
-        source: 'AUTOMATION'
+        source: 'WORKFLOW'
       });
       return { kind: 'next', output: { appKey, actionKey, ok: true, keys: Object.keys(result).slice(0, 10) } };
     }

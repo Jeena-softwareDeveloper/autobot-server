@@ -52,6 +52,7 @@ import { WORKFLOW_QUEUE_NAMES, type WorkflowStepJob } from '../modules/workflows
 import { workflowEngine } from '../modules/workflows/workflowEngine.js';
 
 const CHAT_HISTORY_PRUNE_QUEUE = 'jeenu.chat.history.prune';
+const CHAT_DAILY_RESET_QUEUE = 'jeenu.chat.daily.reset';
 
 async function registerWorkerPool<T>(
   queueName: string,
@@ -77,6 +78,7 @@ export async function registerWorkers(): Promise<void> {
     RECOVERY_QUEUE_NAMES.SEND_RECEIPT,
     AUTOMATION_QUEUE_NAMES.POLL_SWEEP,
     CHAT_HISTORY_PRUNE_QUEUE,
+    CHAT_DAILY_RESET_QUEUE,
     WORKFLOW_QUEUE_NAMES.STEP,
     WORKFLOW_QUEUE_NAMES.SCHEDULE_SWEEP,
     AUTOPILOT_QUEUE_NAMES.SWEEP
@@ -170,6 +172,15 @@ export async function registerWorkers(): Promise<void> {
         }
       }
     ),
+    registerWorkerPool<Record<string, unknown>>(
+      CHAT_DAILY_RESET_QUEUE,
+      1,
+      { batchSize: 1, pollingIntervalSeconds: 15 },
+      async () => {
+        const archivedSessions = await jeenuRepository.rolloverAllChatDays();
+        logger.info({ archivedSessions }, 'Jeenu daily chat reset (00:00 IST)');
+      }
+    ),
     registerWorkerPool<WorkflowStepJob>(
       WORKFLOW_QUEUE_NAMES.STEP,
       2,
@@ -192,6 +203,7 @@ export async function registerWorkers(): Promise<void> {
 
   await boss.schedule(RECOVERY_QUEUE_NAMES.DAILY_SWEEP, '30 4 * * *', {}, { tz: 'UTC' });
   await boss.schedule(CHAT_HISTORY_PRUNE_QUEUE, '15 * * * *', {}, { tz: 'UTC' });
+  await boss.schedule(CHAT_DAILY_RESET_QUEUE, '0 0 * * *', {}, { tz: 'Asia/Kolkata' });
   await boss.schedule(WORKFLOW_QUEUE_NAMES.SCHEDULE_SWEEP, '*/15 * * * *', {}, { tz: 'Asia/Kolkata' });
   await boss.schedule(AUTOPILOT_QUEUE_NAMES.SWEEP, '7,22,37,52 * * * *', {}, { tz: 'Asia/Kolkata' });
   await scheduleAutomationPollingSweep();

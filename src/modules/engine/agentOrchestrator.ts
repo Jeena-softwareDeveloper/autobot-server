@@ -55,7 +55,8 @@ import {
   selectRelevantSkills,
   type LoadedAgentSkill
 } from './skillsRegistry.js';
-import { executeUnifiedAction } from './unifiedExecutor.js';
+import { enforceGenerativeUiCopy } from './generativeUiCopy.js';
+import { executeUnifiedAction, MCP_APP_KEY_PREFIX, mcpAppKey } from './unifiedExecutor.js';
 import {
   ensureEngineTablesOnce,
   universalIntegrations
@@ -248,10 +249,13 @@ function deriveInvalidateScreens(params: {
     }
   }
 
-  if (/(invoice|upi|razorpay|stripe|payment|cashfree|zoho-books)/i.test(allApps)) {
+  const categories = (params.touchedApps ?? [])
+    .flatMap((app) => getCompiledPieceMeta(app)?.categories ?? [])
+    .join(' ');
+  if (/(invoice|upi|payment)/i.test(allApps) || /(COMMERCE|ACCOUNTING|PAYMENT)/.test(categories)) {
     targets.add('MONEY');
   }
-  if (/(lead|crm|hubspot|zoho-crm|facebook-leads)/i.test(allApps)) {
+  if (/(lead|crm)/i.test(allApps) || /SALES_AND_CRM/.test(categories)) {
     targets.add('LEADS');
   }
 
@@ -1781,7 +1785,7 @@ function buildCoreTools(
     createTool({
       id: 'render_dynamic_ui',
       description:
-        'Render a dense, executive Multi-Block Generative UI card in chat (single-line KPI pulse, horizontal bars, grouped list rows, inline callout banner, action buttons). Copy MUST stay ultra-concise for mobile: title 2-5 words, subtitle max 8 words, callout.text max 12-15 words as ONE short sentence (never apologetic or multi-sentence), row title 2-4 words, row subtitle 3-6 words, badge and actionLabel 1-2 words (Fetch, Review (1), Retry Now). Reuse surfaceId when updating an existing card on follow-up turns.',
+        'Render a dense, executive Multi-Block Generative UI card in chat (single-line KPI pulse, horizontal bars, grouped list rows, inline callout banner, action buttons). Copy MUST stay ultra-concise for mobile: title 2-5 words, subtitle max 8 words, callout.text max 12-15 words as ONE short sentence (never apologetic or multi-sentence), row title 2-4 words, row subtitle 3-6 words, badge and actionLabel 1-2 words (Fetch, Review (1), Retry Now), button labels 1-3 words. At most 4 metrics, 6 rows, 6 bars and 4 buttons (2 is ideal). Anything over budget is cut with "…" before rendering, so write within it. Reuse surfaceId when updating an existing card on follow-up turns.',
       inputSchema: z.object({
         surfaceId: z
           .string()
@@ -1937,12 +1941,12 @@ function buildCoreTools(
           };
         });
 
-        const payload = {
+        const payload = enforceGenerativeUiCopy({
           surfaceId: String(input['surfaceId']),
           title: String(input['title']),
           ...(typeof input['subtitle'] === 'string' ? { subtitle: input['subtitle'] } : {}),
-          blocks: normalizedBlocks
-        };
+          blocks: normalizedBlocks as unknown[]
+        });
 
         return {
           summary: `Rendered Generative UI "${payload.title}" (${payload.surfaceId}) with ${normalizedBlocks.length} visual block(s).`,
@@ -2060,12 +2064,13 @@ function buildCoreTools(
         description: `[MCP Server: ${mcpTool.serverName}] ${mcpTool.description}`.slice(0, 260),
         inputSchema: buildZodObjectFromJsonSchema(mcpTool.inputSchema),
         execute: async (input, ctx) => {
-          const result = await mcpManager.callTenantMcpTool(
-            ctx.tenantId,
-            mcpTool.serverId,
-            mcpTool.toolName,
-            input
-          );
+          const result = await executeUnifiedAction({
+            tenantId: ctx.tenantId,
+            appKey: mcpAppKey(mcpTool.serverId),
+            actionKey: mcpTool.toolName,
+            rawProps: input,
+            source: 'MCP'
+          });
           return {
             summary: untrustedBlock(
               `mcp:${mcpTool.serverName}.${mcpTool.toolName}`,
@@ -2214,7 +2219,7 @@ export class AgentOrchestrator {
       '- DYNAMIC QUESTION FORMS (`ask_user_questions`): Collect ONLY missing required inputs (never re-ask details already given in context or chat history) using appropriate field types (`choice`, `multi_choice`, `date`, `media` [image/video/file -> returns fileId + url], `number`, `text`). For multi-stage playbooks (like Campaign + Audience -> Media + CTA + Schedule), continue smoothly when `[Submitted Answers · ...]` arrives.',
       '- SINGLE UNIVERSAL EXECUTOR (`execute_app_action` / `create_automation_rule`): Pass exact `appKey`, `actionKey`, and `inputs` matching `get_app_actions` schema. Reads run immediately. Default `launchMode="preview"` so changes render an Action Preview Card; set `launchMode="direct"` only when the owner explicitly asked to do it now. The server still verifies the owner\'s words before anything runs directly.',
       '- VISUAL GENERATIVE UI (`render_dynamic_ui`): Whenever presenting live metrics, budget/spend breakdowns, comparisons, dues/leads/execution lists, or multi-step analysis (including `[Analyze Connected App / Task]`), compose a clean visual `GENERATIVE_UI` card via `render_dynamic_ui` (`metrics`, `bars`, `rows`, `callout`, `actions`). Reuse the same `surfaceId` when updating an existing view in follow-up turns.',
-      '- GENERATIVE UI COPY BUDGET (mobile-first, all 777+ integrations): keep card copy scannable, never a wall of text — `title` 2-5 words, `subtitle` max 8 words, `metrics` items only short label+value (use 3-4 items max, no deltas unless a trend matters), `callout.text` max 12-15 words as ONE blunt sentence (e.g. "Meta Rate Limit: too many ad-account calls. Numbers paused.") with no apologies, no repetition, and no multi-sentence explanations, `rows` title 2-4 words with subtitle 3-6 words, and `badge` / `actionLabel` 1-2 words ("Fetch", "Review (1)", "Retry Now"). When a failure has a retry, attach `actionLabel: "Retry Now"` + `actionPrompt` to the callout instead of explaining it in prose.',
+      '- GENERATIVE UI COPY BUDGET (mobile-first, all 777+ integrations): keep card copy scannable, never a wall of text — `title` 2-5 words, `subtitle` max 8 words, `metrics` items only short label+value (use 3-4 items max, no deltas unless a trend matters), `callout.text` max 12-15 words as ONE blunt sentence (e.g. "Meta Rate Limit: too many ad-account calls. Numbers paused.") with no apologies, no repetition, and no multi-sentence explanations, `rows` title 2-4 words with subtitle 3-6 words, and `badge` / `actionLabel` 1-2 words ("Fetch", "Review (1)", "Retry Now"). When a failure has a retry, attach `actionLabel: "Retry Now"` + `actionPrompt` to the callout instead of explaining it in prose. Max 4 metrics, 6 rows, 6 bars, 4 buttons; over-budget copy is truncated with "…" server-side.',
       '- ANALYZE CONNECTED APP / TASK (`[Analyze Connected App / Task]`): Whenever the user message starts with or asks to analyze any connected app or specific item/task across all 778 integrations, you MUST dynamically call `search_skills` -> `load_skill` (and `read_skill_resource` when relevant) for that domain, optionally inspect deeper live state via `get_app_actions` + read-only `execute_app_action`, and respond with a crisp, actionable diagnosis structured around: (1) Current Status (Enna poitu iruku — live metrics, budget/spend pacing, or execution health) and (2) Recommended Changes (Ena ena mathanum — concrete targeting, budget, creative/CTA, schedule, or error fixes), rendering a `render_dynamic_ui` summary or 1-tap `ask_user_questions` / `execute_app_action` widget ready to apply the improvement.',
       '- If user simply greets ("hi", "hello", "vanakkam", "help", "menu"), offer concise helpful greeting or call `suggest_growth_action_ideas` if asking how to grow.',
       '- Formatting rule: NEVER output raw Markdown syntax such as **bold**, ### headings, or emoji bullet lists. Write clean plain sentences without asterisks.',
@@ -2607,21 +2612,13 @@ export class AgentOrchestrator {
         });
       } else if (pending.appKey === 'jeenu_workflow') {
         result = await workflowEngine.resolveApproval(params.tenantId, payload, 'APPROVE');
-      } else if (pending.appKey.startsWith('mcp:')) {
-        const serverId = pending.appKey.slice(4);
-        result = await mcpManager.callTenantMcpTool(
-          params.tenantId,
-          serverId,
-          pending.actionKey,
-          payload
-        );
       } else {
         result = await executeUnifiedAction({
           tenantId: params.tenantId,
           appKey: pending.appKey,
           actionKey: pending.actionKey,
           rawProps: payload,
-          source: 'CHAT'
+          source: pending.appKey.startsWith(MCP_APP_KEY_PREFIX) ? 'MCP' : 'CHAT'
         });
       }
     } catch (err) {

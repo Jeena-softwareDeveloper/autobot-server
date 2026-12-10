@@ -402,6 +402,19 @@ export class JeenuRepository {
     return this.archiveOpenSessions(tenantId, profileId, at, istChatDayStart(at));
   }
 
+  /** 00:00 IST sweep: archives every open session from an earlier IST day, for all tenants at once. */
+  async rolloverAllChatDays(at: Date = chatClock.now()): Promise<number> {
+    await this.ensureJeenuChatTablesOnce();
+    const result = await pgPool.query(
+      `UPDATE "JeenuChatSession"
+          SET "archivedAt" = ($1::timestamptz AT TIME ZONE 'UTC')
+        WHERE "archivedAt" IS NULL
+          AND "updatedAt" < ($2::timestamptz AT TIME ZONE 'UTC')`,
+      [at.toISOString(), istChatDayStart(at).toISOString()]
+    );
+    return result.rowCount ?? 0;
+  }
+
   /** Manual "Clear Chat": same safe rules as the daily rollover, applied to today's session too. */
   async clearChat(tenantId: string, profileId: string): Promise<number> {
     return this.archiveOpenSessions(tenantId, profileId, chatClock.now(), null);

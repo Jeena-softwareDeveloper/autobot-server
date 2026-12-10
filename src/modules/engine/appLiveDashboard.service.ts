@@ -4,8 +4,10 @@ import { prisma } from '../../config/prisma.js';
 import { AppError } from '../../utils/appError.js';
 import { formatPaiseToInr } from '../../utils/upi.js';
 import { getCompiledPieceMeta, type CompiledActionMeta } from './compiledPieceLoader.js';
+import { enforceGenerativeUiCopy } from './generativeUiCopy.js';
+import { mcpManager } from './mcpManager.js';
 import { searchSkills } from './skillsRegistry.js';
-import { executeUnifiedAction } from './unifiedExecutor.js';
+import { executeUnifiedAction, listRecentExecutions, MCP_APP_KEY_PREFIX, mcpAppKey } from './unifiedExecutor.js';
 import { ensureEngineTablesOnce, universalIntegrations } from './universalIntegrations.js';
 
 export interface AppLiveDashboardItem {
@@ -20,7 +22,34 @@ export interface AppLiveDashboardItem {
     actionKey: string;
     targetId: string;
     currentState: 'ACTIVE' | 'PAUSED';
+    inputs?: Record<string, unknown>;
   };
+}
+
+/** Maps a toggle onto the action's own prop names (id / status / enabled) instead of assuming Meta's. */
+function toggleInputsFor(
+  props: CompiledActionMeta['props'] | undefined,
+  targetId: string,
+  next: 'ACTIVE' | 'PAUSED'
+): Record<string, unknown> {
+  if (!props) {
+    return { campaignId: targetId, id: targetId, status: next };
+  }
+  const entries = Object.entries(props);
+  const idKey =
+    entries.find(([k, p]) => p.required && /(^id$|_id$|Id$)/.test(k))?.[0] ??
+    entries.find(([k]) => /(^id$|_id$|Id$)/.test(k))?.[0];
+  const inputs: Record<string, unknown> = {};
+  if (idKey) inputs[idKey] = targetId;
+  const statusEntry = entries.find(([k]) => /status|state/i.test(k));
+  if (statusEntry) {
+    const [key, prop] = statusEntry;
+    const match = prop.options?.find((o) => String(o.value).toUpperCase() === next);
+    inputs[key] = match ? match.value : next;
+  }
+  const enabledEntry = entries.find(([k, p]) => p.type === 'CHECKBOX' && /enabled|active/i.test(k));
+  if (enabledEntry) inputs[enabledEntry[0]] = next === 'ACTIVE';
+  return inputs;
 }
 
 export interface AppLiveDashboardKpi {
@@ -449,7 +478,7 @@ export class AppLiveDashboardService {
               actionLabel: 'Toggle',
               liveAction: {
                 actionKey: toggle.actionKey,
-                inputs: {
+                inputs: toggle.inputs ?? {
                   campaignId: toggle.targetId,
                   id: toggle.targetId,
                   status: toggle.currentState === 'ACTIVE' ? 'PAUSED' : 'ACTIVE'
@@ -766,6 +795,145 @@ export class AppLiveDashboardService {
     };
   }
 
+  /** Same surface for a tenant MCP server, built from its discovered tool schemas and run history. */
+  private async buildMcpServerDashboard(tenantId: string, serverId: string): Promise<AppLiveDashboardPayload> {
+    const appKey = mcpAppKey(serverId);
+    const servers = await mcpManager.listServers(tenantId);
+    const server = servers.find((s) => s.id === serverId);
+    if (!server) {
+      throw AppError.notFound('MCP server not found', 'MCP_SERVER_NOT_FOUND');
+    }
+
+    const [pendingRows, executions, rules] = await Promise.all([
+      prisma.pendingAgentAction.findMany({
+        where: { tenantId, appKey, status: 'PENDING' },
+        orderBy: { createdAt: 'desc' },
+        take: 10
+      }),
+      listRecentExecutions({ tenantId, appKey, limit: 15 }),
+      prisma.automationRule.count({
+        where: { tenantId, isActive: true, OR: [{ triggerAppKey: appKey }, { actionAppKey: appKey }] }
+      })
+    ]);
+
+    const tools = server.tools;
+    const failures = executions.filter((e) => e.status === 'FAILED');
+    const lastRun = executions[0];
+    const unreachable = lastRun?.status === 'FAILED' && lastRun.errorCode === 'MCP_UNREACHABLE';
+    const status: AppLiveDashboardPayload['status'] =
+      !server.isEnabled ? 'DISCONNECTED' : unreachable || tools.length === 0 ? 'NEEDS_ATTENTION' : 'ACTIVE';
+    const analyzePrompt = `[Analyze Connected App / Task] Analyze my ${server.name} MCP server: tools, failures and what to automate`;
+    const syncPrompt = `Re-sync the tools of my ${server.name} MCP server`;
+
+    const toolRows: AppLiveGenerativeRow[] = tools.slice(0, 5).map((tool) => ({
+      id: `tool-${tool.name}`,
+      icon: READ_ACTION_REGEX.test(tool.name) ? 'chart' : 'rocket',
+      title: tool.name.replace(/[_-]+/g, ' '),
+      subtitle: tool.description,
+      badge: `${Object.keys((tool.inputSchema['properties'] as Record<string, unknown> | undefined) ?? {}).length} inputs`,
+      actionLabel: READ_ACTION_REGEX.test(tool.name) ? 'Fetch' : 'Run',
+      actionPrompt: `Use the ${server.name} MCP tool "${tool.name}" for my business`
+    }));
+    const pendingRow: AppLiveGenerativeRow[] = pendingRows.length
+      ? [
+          {
+            id: 'pending',
+            icon: 'bell',
+            title: 'Pending approvals',
+            subtitle: 'Waiting for your OK',
+            badge: `${pendingRows.length} pending`,
+            tone: 'warning',
+            actionLabel: `Review (${pendingRows.length})`,
+            actionPrompt: `Show my pending ${server.name} approvals`
+          }
+        ]
+      : [];
+
+    const blocks: AppLiveGenerativeBlock[] = [
+      {
+        kind: 'metrics',
+        items: [
+          status === 'ACTIVE'
+            ? { label: 'Connected', value: '', tone: 'success' }
+            : { label: status === 'DISCONNECTED' ? 'Disabled' : 'Check server', value: '', tone: 'warning' },
+          { label: 'Tools', value: String(tools.length) },
+          { label: 'Rules', value: String(rules) },
+          { label: 'Failed', value: String(failures.length), tone: failures.length ? 'warning' : 'default' }
+        ]
+      }
+    ];
+    if (unreachable || tools.length === 0) {
+      blocks.push({
+        kind: 'callout',
+        text: unreachable
+          ? `${server.name} did not respond on the last run.`
+          : `${server.name} has no tools synced yet.`,
+        tone: 'warning',
+        actionLabel: unreachable ? 'Retry Now' : 'Sync',
+        actionPrompt: syncPrompt
+      });
+    }
+    if (pendingRow.length || toolRows.length) {
+      blocks.push({ kind: 'rows', items: [...pendingRow, ...toolRows] });
+    }
+    blocks.push({
+      kind: 'actions',
+      buttons: [
+        { label: 'Analyze Server', prompt: analyzePrompt, primary: true },
+        { label: 'Sync Tools', prompt: syncPrompt }
+      ]
+    });
+
+    return {
+      appKey,
+      displayName: server.name,
+      category: 'MCP Server',
+      logoUrl: null,
+      status,
+      statusSummary:
+        status === 'ACTIVE'
+          ? `${tools.length} tools ready on ${server.name}.`
+          : status === 'DISCONNECTED'
+            ? `${server.name} is disabled.`
+            : `${server.name} needs attention.`,
+      syncedAt: new Date().toISOString(),
+      kpis: [
+        { label: 'Tools', value: String(tools.length) },
+        { label: 'Pending', value: String(pendingRows.length), tone: pendingRows.length ? 'warning' : 'default' },
+        { label: 'Failed runs', value: String(failures.length), tone: failures.length ? 'warning' : 'default' }
+      ],
+      sections: [
+        {
+          id: 'tools',
+          title: 'Tools',
+          emptyText: 'No tools discovered yet. Sync the server to load them.',
+          items: tools.slice(0, 20).map((tool) => ({
+            id: tool.name,
+            title: tool.name,
+            subtitle: trimWords(tool.description, 12)
+          }))
+        }
+      ],
+      recentExecutions: executions.map((e) => ({
+        id: e.id,
+        title: e.actionKey,
+        status: e.status,
+        timestamp: e.createdAt.toISOString(),
+        ...(e.hint ? { detail: e.hint } : {})
+      })),
+      quickPrompts: [
+        { label: 'Analyze server', prompt: analyzePrompt },
+        { label: 'Sync tools', prompt: syncPrompt }
+      ],
+      generativeUi: {
+        surfaceId: `app_dashboard_${appKey}`,
+        title: server.name,
+        subtitle: `${tools.length} tools · MCP server`,
+        blocks
+      }
+    };
+  }
+
   async getAppLiveDashboard(
     tenantId: string,
     rawAppKey: string,
@@ -781,10 +949,15 @@ export class AppLiveDashboardService {
 
     await ensureEngineTablesOnce();
 
-    const cacheResolved = (payload: AppLiveDashboardPayload): AppLiveDashboardPayload => {
+    const cacheResolved = (built: AppLiveDashboardPayload): AppLiveDashboardPayload => {
+      const payload = { ...built, generativeUi: enforceGenerativeUiCopy(built.generativeUi) };
       dashboardCache.set(cacheKey, { cachedAt: Date.now(), payload });
       return payload;
     };
+
+    if (rawAppKey.startsWith(MCP_APP_KEY_PREFIX)) {
+      return cacheResolved(await this.buildMcpServerDashboard(tenantId, rawAppKey.slice(MCP_APP_KEY_PREFIX.length)));
+    }
 
     const internalAppKey = resolveInternalAppKey(rawAppKey);
     if (internalAppKey) {
@@ -1149,7 +1322,12 @@ export class AppLiveDashboardService {
               ? {
                   actionKey: detectedToggleAction.key,
                   targetId: id,
-                  currentState: rawToggleState as 'ACTIVE' | 'PAUSED'
+                  currentState: rawToggleState as 'ACTIVE' | 'PAUSED',
+                  inputs: toggleInputsFor(
+                    compiledMeta?.actions.find((a) => a.key === detectedToggleAction.key)?.props,
+                    id,
+                    rawToggleState === 'ACTIVE' ? 'PAUSED' : 'ACTIVE'
+                  )
                 }
               : undefined;
 
