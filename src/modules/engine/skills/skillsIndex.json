@@ -1,8 +1,8 @@
 {
-  "generatedAt": "2026-12-10T05:04:27.430Z",
-  "totalSkills": 832,
+  "generatedAt": "2026-12-10T05:24:59.974Z",
+  "totalSkills": 834,
   "hubSkillsImported": 814,
-  "totalResourceFiles": 3113,
+  "totalResourceFiles": 3122,
   "skills": [
     {
       "id": "local-retail-growth",
@@ -5323,8 +5323,8 @@
       "id": "customer-support",
       "slug": "customer-support",
       "name": "customer-support",
-      "category": "general",
-      "description": "Elite AI-powered customer support specialist mastering conversational AI, automated ticketing, sentiment analysis, and omnichannel support experiences. Integrates modern support tools, chatbot platforms, and CX optimization with 2024/2025 best practices. Use PROACTIVELY for comprehensive customer experience management.",
+      "category": "indian-smb-core",
+      "description": "Sort support requests, investigate account or order issues and prepare accurate customer replies. Use for tickets, service deadlines, refunds, escalation and support knowledge updates.",
       "tags": [
         "customer",
         "support",
@@ -23570,7 +23570,7 @@
       "id": "business-finance",
       "slug": "business-finance",
       "name": "business-finance",
-      "category": "business-operations",
+      "category": "indian-smb-core",
       "description": "Prepare invoices, reconcile receipts and payments, and review business spending or financial reports. Use for accounts payable, receivables, expense packs and accounting imports. Use personal-finance for household records.",
       "tags": [
         "business-finance",
@@ -23595,7 +23595,7 @@
       "id": "sales-and-crm",
       "slug": "sales-and-crm",
       "name": "sales-and-crm",
-      "category": "business-operations",
+      "category": "indian-smb-core",
       "description": "Research accounts, prepare outreach, maintain CRM records and review a sales pipeline. Use for lead capture, qualification, meeting preparation, enrichment and renewal planning.",
       "tags": [
         "sales-and-crm",
@@ -23619,7 +23619,7 @@
       "id": "ecommerce-operations",
       "slug": "ecommerce-operations",
       "name": "ecommerce-operations",
-      "category": "business-operations",
+      "category": "indian-smb-core",
       "description": "Maintain seller catalogs, inventory, orders and marketplace listings. Use for product publication, stock synchronization, fulfilment exceptions and store reports. Use shopping for a buyer's task.",
       "tags": [
         "ecommerce-operations",
@@ -23648,7 +23648,7 @@
       "id": "data-and-spreadsheets",
       "slug": "data-and-spreadsheets",
       "name": "data-and-spreadsheets",
-      "category": "business-operations",
+      "category": "indian-smb-core",
       "description": "Clean tables, reconcile exports, analyze data and create reliable spreadsheets or import files. Use for CSV, XLSX, reports, charts and data transfers. Use business-finance for accounting decisions.",
       "tags": [
         "data-and-spreadsheets",
@@ -23674,7 +23674,7 @@
       "id": "documents-and-forms",
       "slug": "documents-and-forms",
       "name": "documents-and-forms",
-      "category": "business-operations",
+      "category": "indian-smb-core",
       "description": "Prepare and edit documents, fill administrative forms and extract obligations from contracts. Use for PDFs, Word files, applications and government paperwork. Use writing-and-content for prose alone.",
       "tags": [
         "documents-and-forms",
@@ -23699,7 +23699,7 @@
       "id": "calendar",
       "slug": "calendar",
       "name": "calendar",
-      "category": "business-operations",
+      "category": "indian-smb-core",
       "description": "Plan a day, find shared free time, create or change meetings, and fix calendar conflicts. Use for invitations, recurring events and scheduling across time zones. Use travel for reservations.",
       "tags": [
         "calendar",
@@ -23728,7 +23728,7 @@
       "id": "inbox",
       "slug": "inbox",
       "name": "inbox",
-      "category": "business-operations",
+      "category": "indian-smb-core",
       "description": "Find important email, sort threads, prepare replies and clean a mailbox. Use for missed commitments, email follow-ups, labels and spam checks. Use subscriptions-and-bills for paid service changes.",
       "tags": [
         "inbox",
@@ -23756,7 +23756,7 @@
       "id": "files-and-knowledge",
       "slug": "files-and-knowledge",
       "name": "files-and-knowledge",
-      "category": "business-operations",
+      "category": "indian-smb-core",
       "description": "Find files, organize a document collection and turn verified notes into a useful knowledge record. Use for Drive searches, duplicate files, meeting notes and source-linked knowledge pages.",
       "tags": [
         "files-and-knowledge",
@@ -23781,7 +23781,7 @@
       "id": "project-operations",
       "slug": "project-operations",
       "name": "project-operations",
-      "category": "business-operations",
+      "category": "indian-smb-core",
       "description": "Turn project sources into checked tasks, status reports and delivery plans. Use for meeting actions, issue routing, risks, onboarding checklists and project follow-up.",
       "tags": [
         "project-operations",
@@ -23831,7 +23831,7 @@
       "id": "subscriptions-and-bills",
       "slug": "subscriptions-and-bills",
       "name": "subscriptions-and-bills",
-      "category": "business-operations",
+      "category": "indian-smb-core",
       "description": "Find recurring charges, compare service plans, cancel subscriptions and prepare bill disputes. Use for renewals, free trials, unused services and utility savings. Use business-finance for company invoices.",
       "tags": [
         "subscriptions-and-bills",
@@ -23856,7 +23856,7 @@
       "id": "writing-and-content",
       "slug": "writing-and-content",
       "name": "writing-and-content",
-      "category": "business-operations",
+      "category": "indian-smb-core",
       "description": "Write or revise messages, essays, newsletters and reusable content in the user's voice. Use for content plans, transcript reuse and publication preparation. Use inbox for mailbox actions.",
       "tags": [
         "writing-and-content",
@@ -23881,7 +23881,7 @@
       "id": "research",
       "slug": "research",
       "name": "research",
-      "category": "business-operations",
+      "category": "indian-smb-core",
       "description": "Research current facts, compare options and find a useful shortlist with verified sources. Use for searches, recommendations and decisions with several constraints.",
       "tags": [
         "research",
@@ -23910,7 +23910,7 @@
       "id": "connected-apps",
       "slug": "connected-apps",
       "name": "connected-apps",
-      "category": "business-operations",
+      "category": "indian-smb-core",
       "description": "Playbook for connected-apps",
       "tags": [
         "connected-apps",
@@ -23926,7 +23926,7 @@
       "id": "schedules-and-watches",
       "slug": "schedules-and-watches",
       "name": "schedules-and-watches",
-      "category": "business-operations",
+      "category": "indian-smb-core",
       "description": "Playbook for schedules-and-watches",
       "tags": [
         "schedules-and-watches",
@@ -23993,6 +23993,35 @@
       "resources": [
         "n8n-workflows/references/telegram.md"
       ]
+    },
+    {
+      "id": "artifacts",
+      "slug": "artifacts",
+      "name": "artifacts",
+      "category": "indian-smb-core",
+      "description": "Operational playbook for artifacts",
+      "tags": [
+        "artifacts"
+      ],
+      "skillFile": "artifacts/SKILL.md",
+      "resources": [
+        "artifacts/references/page-layouts.md",
+        "artifacts/references/pages.md"
+      ]
+    },
+    {
+      "id": "visual-replies",
+      "slug": "visual-replies",
+      "name": "visual-replies",
+      "category": "indian-smb-core",
+      "description": "Present lists, day plans, facts, comparisons, images, seat plans, diagrams and apps to connect directly in chat. Use for inbox and task digests, flight options, places, a day's plan, order, itinerary and reservation details, options and numbers side by side, layouts and relationships.",
+      "tags": [
+        "visual-replies",
+        "visual",
+        "replies"
+      ],
+      "skillFile": "visual-replies/SKILL.md",
+      "resources": []
     }
   ]
 }

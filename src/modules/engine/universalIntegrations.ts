@@ -153,7 +153,6 @@ export async function ensureEngineTablesOnce(): Promise<void> {
         CREATE INDEX IF NOT EXISTS "TenantMcpServer_tenantId_isEnabled_idx" ON "TenantMcpServer"("tenantId", "isEnabled");
 
         ALTER TABLE "AutomationRule" ADD COLUMN IF NOT EXISTS "baselineStateJson" JSONB NOT NULL DEFAULT '{}'::jsonb;
-        ALTER TABLE "AutomationRule" ADD COLUMN IF NOT EXISTS "watchConnectionIds" TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[];
         ALTER TABLE "AutomationRule" ADD COLUMN IF NOT EXISTS "quietHoursEnabled" BOOLEAN NOT NULL DEFAULT true;
         ALTER TABLE "AutomationRule" ADD COLUMN IF NOT EXISTS "quietStart" TEXT NOT NULL DEFAULT '22:00';
         ALTER TABLE "AutomationRule" ADD COLUMN IF NOT EXISTS "quietEnd" TEXT NOT NULL DEFAULT '08:00';
@@ -164,42 +163,14 @@ export async function ensureEngineTablesOnce(): Promise<void> {
           "tenantId" UUID NOT NULL,
           "fact" TEXT NOT NULL,
           "category" TEXT NOT NULL DEFAULT 'preference',
+          "sourceMessageId" UUID,
           "supportingQuote" TEXT NOT NULL,
-          "sourceMessageId" TEXT,
           "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
           CONSTRAINT "TenantMemoryFact_pkey" PRIMARY KEY ("id"),
           CONSTRAINT "TenantMemoryFact_tenantId_fkey" FOREIGN KEY ("tenantId") REFERENCES "Tenant"("id") ON DELETE CASCADE ON UPDATE CASCADE
         );
         CREATE INDEX IF NOT EXISTS "TenantMemoryFact_tenantId_createdAt_idx" ON "TenantMemoryFact"("tenantId", "createdAt" DESC);
-
-        CREATE TABLE IF NOT EXISTS "TenantPolicyRule" (
-          "id" UUID NOT NULL DEFAULT gen_random_uuid(),
-          "tenantId" UUID NOT NULL,
-          "ruleText" TEXT NOT NULL,
-          "mode" TEXT NOT NULL DEFAULT 'ALLOW',
-          "isActive" BOOLEAN NOT NULL DEFAULT true,
-          "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-          CONSTRAINT "TenantPolicyRule_pkey" PRIMARY KEY ("id"),
-          CONSTRAINT "TenantPolicyRule_tenantId_fkey" FOREIGN KEY ("tenantId") REFERENCES "Tenant"("id") ON DELETE CASCADE ON UPDATE CASCADE
-        );
-        CREATE INDEX IF NOT EXISTS "TenantPolicyRule_tenantId_isActive_idx" ON "TenantPolicyRule"("tenantId", "isActive");
-
-        CREATE TABLE IF NOT EXISTS "TenantWorkflow" (
-          "id" UUID NOT NULL DEFAULT gen_random_uuid(),
-          "tenantId" UUID NOT NULL,
-          "n8nWorkflowId" TEXT NOT NULL,
-          "name" TEXT NOT NULL,
-          "description" TEXT,
-          "webhookUrl" TEXT,
-          "triggerMode" TEXT NOT NULL DEFAULT 'API',
-          "isActive" BOOLEAN NOT NULL DEFAULT true,
-          "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-          "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-          CONSTRAINT "TenantWorkflow_pkey" PRIMARY KEY ("id"),
-          CONSTRAINT "TenantWorkflow_tenantId_fkey" FOREIGN KEY ("tenantId") REFERENCES "Tenant"("id") ON DELETE CASCADE ON UPDATE CASCADE
-        );
-        CREATE UNIQUE INDEX IF NOT EXISTS "TenantWorkflow_tenantId_n8nWorkflowId_key" ON "TenantWorkflow"("tenantId", "n8nWorkflowId");
-        CREATE INDEX IF NOT EXISTS "TenantWorkflow_tenantId_isActive_idx" ON "TenantWorkflow"("tenantId", "isActive");
       `);
     })().catch((err) => {
       ensureTablesPromise = null;

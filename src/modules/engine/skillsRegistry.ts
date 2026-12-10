@@ -61,23 +61,23 @@ const CURATED_BUSINESS_SKILL_IDS = new Set<string>([
   'lead-generation',
   'brand-guidelines-community',
   'seo-meta-optimizer',
+  'artifacts',
   'business-finance',
-  'sales-and-crm',
-  'ecommerce-operations',
+  'calendar',
+  'connected-apps',
+  'customer-support',
   'data-and-spreadsheets',
   'documents-and-forms',
-  'calendar',
-  'inbox',
+  'ecommerce-operations',
   'files-and-knowledge',
+  'inbox',
   'project-operations',
-  'hiring-and-career',
-  'subscriptions-and-bills',
-  'writing-and-content',
   'research',
-  'connected-apps',
+  'sales-and-crm',
   'schedules-and-watches',
-  'customer-support-ops',
-  'n8n-workflows'
+  'subscriptions-and-bills',
+  'visual-replies',
+  'writing-and-content'
 ]);
 
 const CORE_BOOST_KEYWORDS: Record<string, string[]> = {
@@ -165,14 +165,17 @@ const CORE_BOOST_KEYWORDS: Record<string, string[]> = {
   'pricing-strategy': ['price', 'pricing', 'discount', 'offer', 'combo', 'margin', 'bundle'],
   'automate-whatsapp': ['whatsapp', 'wa', 'message', 'broadcast', 'auto reply', 'reminder', 'chat'],
   copywriting: ['copy', 'landing', 'headline', 'cta', 'sales', 'page', 'script'],
-  'business-finance': ['invoice', 'billing', 'gst', 'tax', 'expense', 'payment', 'due', 'dues', 'reconcile', 'accounting', 'profit'],
-  'sales-and-crm': ['crm', 'lead', 'leads', 'pipeline', 'deal', 'renewal', 'followup', 'enquiries'],
-  'ecommerce-operations': ['order', 'catalog', 'inventory', 'shopify', 'woocommerce', 'sku', 'refund', 'shipping'],
-  'data-and-spreadsheets': ['sheet', 'sheets', 'excel', 'csv', 'table', 'rows', 'report'],
-  'connected-apps': ['app', 'oauth', 'connect', 'integration', 'sync', 'gmail', 'calendar', 'slack', 'notion'],
-  'schedules-and-watches': ['schedule', 'watch', 'monitor', 'daily', 'weekly', 'alert', 'reminder', 'cron', 'recurring'],
-  'customer-support-ops': ['ticket', 'complaint', 'support', 'refund', 'warranty', 'escalation'],
-  'n8n-workflows': ['n8n', 'workflow', 'flow', 'automation', 'webhook', 'node']
+  'business-finance': ['invoice', 'invoices', 'reconcile', 'receipt', 'due', 'overdue', 'expense', 'tax', 'gst', 'ledger', 'payable', 'receivable'],
+  'sales-and-crm': ['crm', 'lead', 'leads', 'pipeline', 'outreach', 'renewal', 'followup', 'follow up', 'prospect', 'enrichment'],
+  'customer-support': ['support', 'ticket', 'complaint', 'refund', 'escalation', 'helpdesk', 'reply'],
+  'ecommerce-operations': ['shopify', 'order', 'orders', 'inventory', 'catalog', 'refund', 'shipping', 'fulfillment', 'sku'],
+  'data-and-spreadsheets': ['sheet', 'sheets', 'spreadsheet', 'csv', 'excel', 'import', 'rows', 'table'],
+  'connected-apps': ['app', 'apps', 'oauth', 'connect', 'integration', 'gmail', 'sheets', 'drive', 'slack'],
+  'schedules-and-watches': ['schedule', 'cron', 'daily', 'weekly', 'watch', 'monitor', 'alert', 'reminder', 'check'],
+  inbox: ['email', 'emails', 'gmail', 'inbox', 'thread', 'draft', 'reply', 'unread'],
+  calendar: ['calendar', 'meeting', 'event', 'schedule', 'slot', 'availability', 'reschedule'],
+  'subscriptions-and-bills': ['subscription', 'bill', 'billing', 'cancel', 'renewal', 'emi', 'due', 'utility'],
+  'visual-replies': ['chart', 'dashboard', 'summary', 'metrics', 'compare', 'card', 'report']
 };
 
 let cachedIndex: SkillsIndexFile | null = null;

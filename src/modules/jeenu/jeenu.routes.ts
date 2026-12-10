@@ -7,6 +7,7 @@ import {
   jeenuApproveBodySchema,
   jeenuChatBodySchema,
   jeenuHistoryQuerySchema,
+  jeenuMemoryParamsSchema,
   jeenuRecordHistoryBodySchema,
   jeenuSessionParamsSchema
 } from './jeenu.validation.js';
@@ -24,6 +25,19 @@ export async function jeenuRoutes(app: FastifyInstance): Promise<void> {
     authenticatedApp.get(
       '/tasks-hub',
       jeenuController.tasksHub.bind(jeenuController)
+    );
+
+    authenticatedApp.get(
+      '/memories',
+      jeenuController.listMemories.bind(jeenuController)
+    );
+
+    authenticatedApp.delete(
+      '/memories/:id',
+      {
+        preHandler: [validateRequest({ params: jeenuMemoryParamsSchema })]
+      },
+      jeenuController.deleteMemory.bind(jeenuController)
     );
 
     authenticatedApp.get(

@@ -1,50 +1,4 @@
 import crypto from 'node:crypto';
-
-function isWithinQuietHours(quietStart: string, quietEnd: string, timeZone: string): boolean {
-  try {
-    const parts = new Intl.DateTimeFormat('en-GB', {
-      timeZone: timeZone || 'Asia/Kolkata',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false
-    }).formatToParts(new Date());
-    const hh = Number(parts.find((p) => p.type === 'hour')?.value ?? '12');
-    const mm = Number(parts.find((p) => p.type === 'minute')?.value ?? '0');
-    const nowMins = hh * 60 + mm;
-    const startParts = quietStart.split(':');
-    const endParts = quietEnd.split(':');
-    const sH = Number(startParts[0]);
-    const sM = Number(startParts[1]);
-    const eH = Number(endParts[0]);
-    const eM = Number(endParts[1]);
-    if (
-      startParts.length < 2 ||
-      endParts.length < 2 ||
-      !Number.isFinite(sH) ||
-      !Number.isFinite(sM) ||
-      !Number.isFinite(eH) ||
-      !Number.isFinite(eM)
-    ) {
-      return false;
-    }
-    const startMins = sH * 60 + sM;
-    const endMins = eH * 60 + eM;
-    if (startMins < endMins) {
-      return nowMins >= startMins && nowMins < endMins;
-    }
-    return nowMins >= startMins || nowMins < endMins;
-  } catch {
-    return false;
-  }
-}
-
-function fingerprintEvents(events: unknown[]): string {
-  return crypto
-    .createHash('sha256')
-    .update(JSON.stringify(events))
-    .digest('hex')
-    .slice(0, 24);
-}
 import { Prisma } from '@prisma/client';
 import type PgBoss from 'pg-boss';
 import { env } from '../../config/env.js';
@@ -128,6 +82,73 @@ function timingSafeSecretMatch(expected: string, provided: string): boolean {
   return crypto.timingSafeEqual(a, b);
 }
 
+function parseClockMinutes(hhmm: string): number {
+  const [hStr, mStr] = hhmm.split(':');
+  const h = Number(hStr);
+  const m = Number(mStr);
+  if (!Number.isFinite(h) || !Number.isFinite(m)) return 0;
+  return ((h * 60 + m) % 1440 + 1440) % 1440;
+}
+
+export function isWithinQuietHours(params: {
+  quietHoursEnabled: boolean;
+  quietStart: string;
+  quietEnd: string;
+  timeZone: string;
+  now?: Date;
+}): boolean {
+  if (!params.quietHoursEnabled) return false;
+  const now = params.now ?? new Date();
+  let curMinutes = now.getUTCHours() * 60 + now.getUTCMinutes();
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: params.timeZone || 'Asia/Kolkata',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false
+    }).formatToParts(now);
+    const hour = Number(parts.find((p) => p.type === 'hour')?.value ?? '0');
+    const minute = Number(parts.find((p) => p.type === 'minute')?.value ?? '0');
+    curMinutes = hour * 60 + minute;
+  } catch {
+    // Fallback to IST +5:30 if timeZone string is unrecognized
+    curMinutes = ((now.getUTCHours() * 60 + now.getUTCMinutes() + 330) % 1440 + 1440) % 1440;
+  }
+  const start = parseClockMinutes(params.quietStart || '22:00');
+  const end = parseClockMinutes(params.quietEnd || '08:00');
+  if (start === end) return false;
+  return start < end ? curMinutes >= start && curMinutes < end : curMinutes >= start || curMinutes < end;
+}
+
+export function evaluateBaselineDiff(
+  previousState: Prisma.JsonValue | null | undefined,
+  events: unknown[],
+  diffBaselineEnabled: boolean
+): { shouldTrigger: boolean; filteredEvents: unknown[]; nextBaseline: Record<string, unknown> } {
+  const prevObj = asRecord(previousState);
+  if (!diffBaselineEnabled) {
+    return { shouldTrigger: events.length > 0, filteredEvents: events, nextBaseline: prevObj };
+  }
+  const digest = crypto
+    .createHash('sha256')
+    .update(JSON.stringify(events))
+    .digest('hex')
+    .slice(0, 24);
+  const prevDigest = typeof prevObj['lastDigest'] === 'string' ? prevObj['lastDigest'] : null;
+  if (prevDigest === digest) {
+    return { shouldTrigger: false, filteredEvents: [], nextBaseline: prevObj };
+  }
+  return {
+    shouldTrigger: events.length > 0,
+    filteredEvents: events,
+    nextBaseline: {
+      lastDigest: digest,
+      lastCount: events.length,
+      updatedAt: new Date().toISOString()
+    }
+  };
+}
+
 export class AutomationEngineService {
   async listRules(tenantId: string) {
     await ensureEngineTablesOnce();
@@ -167,6 +188,10 @@ export class AutomationEngineService {
       actionKey: string;
       actionConfig?: Record<string, unknown>;
       isActive?: boolean;
+      quietHoursEnabled?: boolean;
+      quietStart?: string;
+      quietEnd?: string;
+      timeZone?: string;
     }
   ) {
     await ensureEngineTablesOnce();
@@ -194,6 +219,10 @@ export class AutomationEngineService {
         actionKey: input.actionKey.trim(),
         actionConfig: (input.actionConfig ?? {}) as Prisma.InputJsonValue,
         isActive: input.isActive ?? true,
+        quietHoursEnabled: input.quietHoursEnabled ?? true,
+        quietStart: input.quietStart ?? '22:00',
+        quietEnd: input.quietEnd ?? '08:00',
+        timeZone: input.timeZone ?? 'Asia/Kolkata',
         webhookSecret
       }
     });
@@ -427,9 +456,6 @@ export class AutomationEngineService {
     let triggeredCount = 0;
 
     for (const rule of rules) {
-      if (rule.quietHoursEnabled && isWithinQuietHours(rule.quietStart, rule.quietEnd, rule.timeZone)) {
-        continue;
-      }
       const meta = getCompiledPieceMeta(rule.triggerAppKey);
       const triggerMeta = meta?.triggers.find((t) => t.key === rule.triggerKey);
       if (triggerMeta && triggerMeta.type !== 'POLLING') {
@@ -444,6 +470,17 @@ export class AutomationEngineService {
 
       polledRules += 1;
       try {
+        if (
+          isWithinQuietHours({
+            quietHoursEnabled: rule.quietHoursEnabled,
+            quietStart: rule.quietStart,
+            quietEnd: rule.quietEnd,
+            timeZone: rule.timeZone
+          })
+        ) {
+          continue;
+        }
+
         const credentials = await universalIntegrations.getValidCredentials(
           rule.tenantId,
           rule.triggerAppKey
@@ -461,14 +498,11 @@ export class AutomationEngineService {
 
         const emitted = await trigger.run(context);
         const events = Array.isArray(emitted) ? emitted : [];
+        const diffEnabled = asRecord(rule.triggerConfig)['diffBaseline'] === true;
+        const baselineEval = evaluateBaselineDiff(rule.baselineStateJson, events, diffEnabled);
 
-        const nextHash = events.length > 0 ? fingerprintEvents(events) : null;
-        const prevBaseline = asRecord(rule.baselineStateJson);
-        const prevHash = typeof prevBaseline['lastHash'] === 'string' ? prevBaseline['lastHash'] : null;
-        const hasNewChange = events.length > 0 && nextHash !== prevHash;
-
-        if (hasNewChange) {
-          for (const evt of events) {
+        if (baselineEval.shouldTrigger) {
+          for (const evt of baselineEval.filteredEvents) {
             await this.executeRuleAction(rule, asRecord(evt), 'SCHEDULE');
             triggeredCount += 1;
           }
@@ -478,19 +512,12 @@ export class AutomationEngineService {
           where: { id: rule.id },
           data: {
             triggerStateJson: getStoreSnapshot() as Prisma.InputJsonValue,
-            ...(hasNewChange && nextHash
-              ? {
-                  baselineStateJson: {
-                    lastHash: nextHash,
-                    updatedAt: new Date().toISOString()
-                  } as Prisma.InputJsonValue
-                }
-              : {}),
+            baselineStateJson: baselineEval.nextBaseline as Prisma.InputJsonValue,
             lastPolledAt: new Date(),
-            ...(hasNewChange
+            ...(baselineEval.shouldTrigger && baselineEval.filteredEvents.length > 0
               ? {
                   lastTriggeredAt: new Date(),
-                  runCount: { increment: events.length }
+                  runCount: { increment: baselineEval.filteredEvents.length }
                 }
               : {}),
             lastError: null

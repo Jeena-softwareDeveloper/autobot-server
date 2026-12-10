@@ -224,6 +224,24 @@ export class JeenuService {
       })
     };
   }
+
+  async listMemories(tenantId: string) {
+    const rows = await jeenuRepository.listTenantMemories(tenantId);
+    return {
+      memories: rows.map((r) => ({
+        id: r.id,
+        fact: r.fact,
+        category: r.category,
+        supportingQuote: r.supportingQuote,
+        createdAt: r.createdAt.toISOString()
+      }))
+    };
+  }
+
+  async deleteMemory(tenantId: string, memoryId: string) {
+    const deleted = await jeenuRepository.deleteTenantMemory(tenantId, memoryId);
+    return { deleted };
+  }
 }
 
 export const jeenuService = new JeenuService();

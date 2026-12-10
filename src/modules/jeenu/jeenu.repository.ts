@@ -728,7 +728,7 @@ export class JeenuRepository {
         take: 30
       }),
       prisma.pendingAgentAction.findMany({
-        where: { tenantId, status: { in: ['EXECUTED', 'REJECTED'] } },
+        where: { tenantId, status: { in: ['EXECUTED', 'REJECTED', 'UNCERTAIN'] } },
         orderBy: [{ resolvedAt: 'desc' }, { createdAt: 'desc' }],
         take: 30
       })
@@ -739,6 +739,21 @@ export class JeenuRepository {
       ruleRows,
       historyRows
     };
+  }
+
+  async listTenantMemories(tenantId: string) {
+    return prisma.tenantMemoryFact.findMany({
+      where: { tenantId },
+      orderBy: { createdAt: 'desc' },
+      take: 40
+    });
+  }
+
+  async deleteTenantMemory(tenantId: string, memoryId: string): Promise<boolean> {
+    const res = await prisma.tenantMemoryFact.deleteMany({
+      where: { id: memoryId, tenantId }
+    });
+    return res.count > 0;
   }
 }
 

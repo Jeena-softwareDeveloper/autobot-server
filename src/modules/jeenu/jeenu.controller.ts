@@ -6,6 +6,7 @@ import type {
   JeenuApproveInput,
   JeenuChatInput,
   JeenuHistoryQueryInput,
+  JeenuMemoryParamsInput,
   JeenuRecordHistoryInput,
   JeenuSessionParamsInput
 } from './jeenu.validation.js';
@@ -88,6 +89,25 @@ export class JeenuController {
       throw AppError.forbidden('Tenant context required', 'TENANT_CONTEXT_REQUIRED');
     }
     const result = await jeenuService.getTasksHub(tenantId);
+    return sendSuccess(reply, result, 200);
+  }
+
+  async listMemories(request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply> {
+    const tenantId = request.tenant?.tenantId;
+    if (!tenantId) {
+      throw AppError.forbidden('Tenant context required', 'TENANT_CONTEXT_REQUIRED');
+    }
+    const result = await jeenuService.listMemories(tenantId);
+    return sendSuccess(reply, result, 200);
+  }
+
+  async deleteMemory(request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply> {
+    const tenantId = request.tenant?.tenantId;
+    if (!tenantId) {
+      throw AppError.forbidden('Tenant context required', 'TENANT_CONTEXT_REQUIRED');
+    }
+    const params = request.params as JeenuMemoryParamsInput;
+    const result = await jeenuService.deleteMemory(tenantId, params.id);
     return sendSuccess(reply, result, 200);
   }
 }

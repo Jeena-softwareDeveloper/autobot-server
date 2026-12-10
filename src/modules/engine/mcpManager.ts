@@ -7,6 +7,8 @@ import { logger } from '../../config/logger.js';
 import { prisma } from '../../config/prisma.js';
 import { AppError } from '../../utils/appError.js';
 import { decryptSecret, encryptSecret } from '../../utils/crypto.js';
+import { redactSecretText } from '../../utils/secretRedaction.js';
+import { assertPublicEndpointUrl } from '../../utils/urlSecurity.js';
 import { ensureEngineTablesOnce } from './universalIntegrations.js';
 
 export type McpTransportType = 'HTTP' | 'SSE' | 'STDIO';
@@ -88,7 +90,7 @@ async function createConnectedClient(server: {
   if (!server.url?.trim()) {
     throw AppError.badRequest('MCP server URL is required', 'INVALID_MCP_CONFIG');
   }
-  const targetUrl = new URL(server.url.trim());
+  const targetUrl = assertPublicEndpointUrl(server.url.trim());
 
   if (type === 'SSE') {
     const transport = new SSEClientTransport(targetUrl, {
@@ -159,8 +161,11 @@ export class McpManagerService {
         'MCP_STDIO_RESTRICTED'
       );
     }
-    if ((input.transportType === 'HTTP' || input.transportType === 'SSE') && !input.url) {
-      throw AppError.badRequest('URL is required for HTTP/SSE MCP server', 'INVALID_MCP_CONFIG');
+    if (input.transportType === 'HTTP' || input.transportType === 'SSE') {
+      if (!input.url) {
+        throw AppError.badRequest('URL is required for HTTP/SSE MCP server', 'INVALID_MCP_CONFIG');
+      }
+      assertPublicEndpointUrl(input.url);
     }
 
     const headersEncrypted =

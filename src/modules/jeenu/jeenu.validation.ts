@@ -42,9 +42,14 @@ export const jeenuApproveBodySchema = z.object({
   decision: z.enum(['APPROVE', 'REJECT']).default('APPROVE')
 });
 
+export const jeenuMemoryParamsSchema = z.object({
+  id: z.string().uuid()
+});
+
 export type JeenuChatMessageInput = z.infer<typeof jeenuChatMessageSchema>;
 export type JeenuChatInput = z.infer<typeof jeenuChatBodySchema>;
 export type JeenuHistoryQueryInput = z.infer<typeof jeenuHistoryQuerySchema>;
 export type JeenuRecordHistoryInput = z.infer<typeof jeenuRecordHistoryBodySchema>;
 export type JeenuSessionParamsInput = z.infer<typeof jeenuSessionParamsSchema>;
 export type JeenuApproveInput = z.infer<typeof jeenuApproveBodySchema>;
+export type JeenuMemoryParamsInput = z.infer<typeof jeenuMemoryParamsSchema>;

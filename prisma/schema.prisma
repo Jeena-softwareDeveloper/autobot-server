@@ -259,8 +259,6 @@ model Tenant {
   jeenuChatSessions  JeenuChatSession[]
   jeenuChatMessages  JeenuChatMessage[]
   memoryFacts        TenantMemoryFact[]
-  policyRules        TenantPolicyRule[]
-  n8nWorkflows       TenantWorkflow[]
 
   @@index([ownerProfileId])
   @@index([currentPlanId])
@@ -695,30 +693,29 @@ model PendingAgentAction {
 }
 
 model AutomationRule {
-  id                 String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  tenantId           String    @db.Uuid
-  name               String
-  triggerAppKey      String
-  triggerKey         String
-  triggerConfig      Json      @default("{}")
-  triggerStateJson   Json      @default("{}")
-  baselineStateJson  Json      @default("{}")
-  watchConnectionIds String[]  @default([])
-  quietHoursEnabled  Boolean   @default(true)
-  quietStart         String    @default("22:00")
-  quietEnd           String    @default("08:00")
-  timeZone           String    @default("Asia/Kolkata")
-  actionAppKey       String
-  actionKey          String
-  actionConfig       Json      @default("{}")
-  isActive           Boolean   @default(true)
-  lastPolledAt       DateTime?
-  lastTriggeredAt    DateTime?
-  lastError          String?
-  runCount           Int       @default(0)
-  webhookSecret      String
-  createdAt          DateTime  @default(now())
-  updatedAt          DateTime  @updatedAt
+  id                String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId          String    @db.Uuid
+  name              String
+  triggerAppKey     String
+  triggerKey        String
+  triggerConfig     Json      @default("{}")
+  triggerStateJson  Json      @default("{}")
+  baselineStateJson Json      @default("{}")
+  actionAppKey      String
+  actionKey         String
+  actionConfig      Json      @default("{}")
+  isActive          Boolean   @default(true)
+  quietHoursEnabled Boolean   @default(true)
+  quietStart        String    @default("22:00")
+  quietEnd          String    @default("08:00")
+  timeZone          String    @default("Asia/Kolkata")
+  lastPolledAt      DateTime?
+  lastTriggeredAt   DateTime?
+  lastError         String?
+  runCount          Int       @default(0)
+  webhookSecret     String
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
 
   tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
 
@@ -731,44 +728,14 @@ model TenantMemoryFact {
   tenantId        String   @db.Uuid
   fact            String   @db.Text
   category        String   @default("preference")
+  sourceMessageId String?  @db.Uuid
   supportingQuote String   @db.Text
-  sourceMessageId String?
   createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
 
   tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
 
   @@index([tenantId, createdAt(sort: Desc)])
-}
-
-model TenantPolicyRule {
-  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  tenantId  String   @db.Uuid
-  ruleText  String   @db.Text
-  mode      String   @default("ALLOW")
-  isActive  Boolean  @default(true)
-  createdAt DateTime @default(now())
-
-  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-
-  @@index([tenantId, isActive])
-}
-
-model TenantWorkflow {
-  id            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  tenantId      String   @db.Uuid
-  n8nWorkflowId String
-  name          String
-  description   String?  @db.Text
-  webhookUrl    String?
-  triggerMode   String   @default("API")
-  isActive      Boolean  @default(true)
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
-
-  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-
-  @@unique([tenantId, n8nWorkflowId])
-  @@index([tenantId, isActive])
 }
 
 model TenantMcpServer {
