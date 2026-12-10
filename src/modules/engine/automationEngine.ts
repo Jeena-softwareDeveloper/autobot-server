@@ -1,4 +1,50 @@
 import crypto from 'node:crypto';
+
+function isWithinQuietHours(quietStart: string, quietEnd: string, timeZone: string): boolean {
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: timeZone || 'Asia/Kolkata',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false
+    }).formatToParts(new Date());
+    const hh = Number(parts.find((p) => p.type === 'hour')?.value ?? '12');
+    const mm = Number(parts.find((p) => p.type === 'minute')?.value ?? '0');
+    const nowMins = hh * 60 + mm;
+    const startParts = quietStart.split(':');
+    const endParts = quietEnd.split(':');
+    const sH = Number(startParts[0]);
+    const sM = Number(startParts[1]);
+    const eH = Number(endParts[0]);
+    const eM = Number(endParts[1]);
+    if (
+      startParts.length < 2 ||
+      endParts.length < 2 ||
+      !Number.isFinite(sH) ||
+      !Number.isFinite(sM) ||
+      !Number.isFinite(eH) ||
+      !Number.isFinite(eM)
+    ) {
+      return false;
+    }
+    const startMins = sH * 60 + sM;
+    const endMins = eH * 60 + eM;
+    if (startMins < endMins) {
+      return nowMins >= startMins && nowMins < endMins;
+    }
+    return nowMins >= startMins || nowMins < endMins;
+  } catch {
+    return false;
+  }
+}
+
+function fingerprintEvents(events: unknown[]): string {
+  return crypto
+    .createHash('sha256')
+    .update(JSON.stringify(events))
+    .digest('hex')
+    .slice(0, 24);
+}
 import { Prisma } from '@prisma/client';
 import type PgBoss from 'pg-boss';
 import { env } from '../../config/env.js';
@@ -381,6 +427,9 @@ export class AutomationEngineService {
     let triggeredCount = 0;
 
     for (const rule of rules) {
+      if (rule.quietHoursEnabled && isWithinQuietHours(rule.quietStart, rule.quietEnd, rule.timeZone)) {
+        continue;
+      }
       const meta = getCompiledPieceMeta(rule.triggerAppKey);
       const triggerMeta = meta?.triggers.find((t) => t.key === rule.triggerKey);
       if (triggerMeta && triggerMeta.type !== 'POLLING') {
@@ -413,17 +462,32 @@ export class AutomationEngineService {
         const emitted = await trigger.run(context);
         const events = Array.isArray(emitted) ? emitted : [];
 
-        for (const evt of events) {
-          await this.executeRuleAction(rule, asRecord(evt), 'SCHEDULE');
-          triggeredCount += 1;
+        const nextHash = events.length > 0 ? fingerprintEvents(events) : null;
+        const prevBaseline = asRecord(rule.baselineStateJson);
+        const prevHash = typeof prevBaseline['lastHash'] === 'string' ? prevBaseline['lastHash'] : null;
+        const hasNewChange = events.length > 0 && nextHash !== prevHash;
+
+        if (hasNewChange) {
+          for (const evt of events) {
+            await this.executeRuleAction(rule, asRecord(evt), 'SCHEDULE');
+            triggeredCount += 1;
+          }
         }
 
         await prisma.automationRule.update({
           where: { id: rule.id },
           data: {
             triggerStateJson: getStoreSnapshot() as Prisma.InputJsonValue,
+            ...(hasNewChange && nextHash
+              ? {
+                  baselineStateJson: {
+                    lastHash: nextHash,
+                    updatedAt: new Date().toISOString()
+                  } as Prisma.InputJsonValue
+                }
+              : {}),
             lastPolledAt: new Date(),
-            ...(events.length > 0
+            ...(hasNewChange
               ? {
                   lastTriggeredAt: new Date(),
                   runCount: { increment: events.length }

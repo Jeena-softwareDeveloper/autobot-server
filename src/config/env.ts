@@ -35,6 +35,8 @@ const envSchema = z.object({
   SPEECH_MODEL: z.string().min(1).default('whisper-large-v3'),
   INVOICE_STORAGE_DIR: z.string().min(1).default('./storage/invoices'),
   SERVER_PUBLIC_BASE_URL: z.string().url().default('http://localhost:4000'),
+  N8N_BASE_URL: z.string().url().optional(),
+  N8N_API_KEY: z.string().min(1).optional(),
   GOOGLE_CLIENT_ID: z.string().min(1).optional(),
   GOOGLE_OAUTH_CLIENT_ID: z.string().min(1).optional(),
   GOOGLE_CLIENT_SECRET: z.string().min(1).optional(),

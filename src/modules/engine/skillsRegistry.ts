@@ -60,7 +60,24 @@ const CURATED_BUSINESS_SKILL_IDS = new Set<string>([
   'form-cro',
   'lead-generation',
   'brand-guidelines-community',
-  'seo-meta-optimizer'
+  'seo-meta-optimizer',
+  'business-finance',
+  'sales-and-crm',
+  'ecommerce-operations',
+  'data-and-spreadsheets',
+  'documents-and-forms',
+  'calendar',
+  'inbox',
+  'files-and-knowledge',
+  'project-operations',
+  'hiring-and-career',
+  'subscriptions-and-bills',
+  'writing-and-content',
+  'research',
+  'connected-apps',
+  'schedules-and-watches',
+  'customer-support-ops',
+  'n8n-workflows'
 ]);
 
 const CORE_BOOST_KEYWORDS: Record<string, string[]> = {
@@ -147,7 +164,15 @@ const CORE_BOOST_KEYWORDS: Record<string, string[]> = {
   'sales-automator': ['lead', 'leads', 'outreach', 'follow up', 'followup', 'email', 'sales', 'quote'],
   'pricing-strategy': ['price', 'pricing', 'discount', 'offer', 'combo', 'margin', 'bundle'],
   'automate-whatsapp': ['whatsapp', 'wa', 'message', 'broadcast', 'auto reply', 'reminder', 'chat'],
-  copywriting: ['copy', 'landing', 'headline', 'cta', 'sales', 'page', 'script']
+  copywriting: ['copy', 'landing', 'headline', 'cta', 'sales', 'page', 'script'],
+  'business-finance': ['invoice', 'billing', 'gst', 'tax', 'expense', 'payment', 'due', 'dues', 'reconcile', 'accounting', 'profit'],
+  'sales-and-crm': ['crm', 'lead', 'leads', 'pipeline', 'deal', 'renewal', 'followup', 'enquiries'],
+  'ecommerce-operations': ['order', 'catalog', 'inventory', 'shopify', 'woocommerce', 'sku', 'refund', 'shipping'],
+  'data-and-spreadsheets': ['sheet', 'sheets', 'excel', 'csv', 'table', 'rows', 'report'],
+  'connected-apps': ['app', 'oauth', 'connect', 'integration', 'sync', 'gmail', 'calendar', 'slack', 'notion'],
+  'schedules-and-watches': ['schedule', 'watch', 'monitor', 'daily', 'weekly', 'alert', 'reminder', 'cron', 'recurring'],
+  'customer-support-ops': ['ticket', 'complaint', 'support', 'refund', 'warranty', 'escalation'],
+  'n8n-workflows': ['n8n', 'workflow', 'flow', 'automation', 'webhook', 'node']
 };
 
 let cachedIndex: SkillsIndexFile | null = null;

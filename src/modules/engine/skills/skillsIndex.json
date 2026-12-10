@@ -1,6 +1,6 @@
 {
-  "generatedAt": "2026-12-09T06:28:16.608Z",
-  "totalSkills": 815,
+  "generatedAt": "2026-12-10T05:04:27.430Z",
+  "totalSkills": 832,
   "hubSkillsImported": 814,
   "totalResourceFiles": 3113,
   "skills": [
@@ -23564,6 +23564,434 @@
       "skillFile": "zinc-database/SKILL.md",
       "resources": [
         "zinc-database/references/api_reference.md"
+      ]
+    },
+    {
+      "id": "business-finance",
+      "slug": "business-finance",
+      "name": "business-finance",
+      "category": "business-operations",
+      "description": "Prepare invoices, reconcile receipts and payments, and review business spending or financial reports. Use for accounts payable, receivables, expense packs and accounting imports. Use personal-finance for household records.",
+      "tags": [
+        "business-finance",
+        "business",
+        "finance",
+        "operations",
+        "prepare",
+        "invoices",
+        "reconcile",
+        "receipts",
+        "and",
+        "payments",
+        "review",
+        "spending",
+        "financial",
+        "reports"
+      ],
+      "skillFile": "business-finance/SKILL.md",
+      "resources": []
+    },
+    {
+      "id": "sales-and-crm",
+      "slug": "sales-and-crm",
+      "name": "sales-and-crm",
+      "category": "business-operations",
+      "description": "Research accounts, prepare outreach, maintain CRM records and review a sales pipeline. Use for lead capture, qualification, meeting preparation, enrichment and renewal planning.",
+      "tags": [
+        "sales-and-crm",
+        "sales",
+        "and",
+        "crm",
+        "business",
+        "operations",
+        "research",
+        "accounts",
+        "prepare",
+        "outreach",
+        "maintain",
+        "records",
+        "review"
+      ],
+      "skillFile": "sales-and-crm/SKILL.md",
+      "resources": []
+    },
+    {
+      "id": "ecommerce-operations",
+      "slug": "ecommerce-operations",
+      "name": "ecommerce-operations",
+      "category": "business-operations",
+      "description": "Maintain seller catalogs, inventory, orders and marketplace listings. Use for product publication, stock synchronization, fulfilment exceptions and store reports. Use shopping for a buyer's task.",
+      "tags": [
+        "ecommerce-operations",
+        "ecommerce",
+        "operations",
+        "business",
+        "maintain",
+        "seller",
+        "catalogs",
+        "inventory",
+        "orders",
+        "and",
+        "marketplace",
+        "listings",
+        "use",
+        "for",
+        "product",
+        "publication"
+      ],
+      "skillFile": "ecommerce-operations/SKILL.md",
+      "resources": [
+        "ecommerce-operations/references/catalog-sync.md"
+      ]
+    },
+    {
+      "id": "data-and-spreadsheets",
+      "slug": "data-and-spreadsheets",
+      "name": "data-and-spreadsheets",
+      "category": "business-operations",
+      "description": "Clean tables, reconcile exports, analyze data and create reliable spreadsheets or import files. Use for CSV, XLSX, reports, charts and data transfers. Use business-finance for accounting decisions.",
+      "tags": [
+        "data-and-spreadsheets",
+        "data",
+        "and",
+        "spreadsheets",
+        "business",
+        "operations",
+        "clean",
+        "tables",
+        "reconcile",
+        "exports",
+        "analyze",
+        "create",
+        "reliable"
+      ],
+      "skillFile": "data-and-spreadsheets/SKILL.md",
+      "resources": [
+        "data-and-spreadsheets/references/imports.md"
+      ]
+    },
+    {
+      "id": "documents-and-forms",
+      "slug": "documents-and-forms",
+      "name": "documents-and-forms",
+      "category": "business-operations",
+      "description": "Prepare and edit documents, fill administrative forms and extract obligations from contracts. Use for PDFs, Word files, applications and government paperwork. Use writing-and-content for prose alone.",
+      "tags": [
+        "documents-and-forms",
+        "documents",
+        "and",
+        "forms",
+        "business",
+        "operations",
+        "prepare",
+        "edit",
+        "fill",
+        "administrative",
+        "extract",
+        "obligations"
+      ],
+      "skillFile": "documents-and-forms/SKILL.md",
+      "resources": [
+        "documents-and-forms/references/government-forms.md"
+      ]
+    },
+    {
+      "id": "calendar",
+      "slug": "calendar",
+      "name": "calendar",
+      "category": "business-operations",
+      "description": "Plan a day, find shared free time, create or change meetings, and fix calendar conflicts. Use for invitations, recurring events and scheduling across time zones. Use travel for reservations.",
+      "tags": [
+        "calendar",
+        "business",
+        "operations",
+        "plan",
+        "day",
+        "find",
+        "shared",
+        "free",
+        "time",
+        "create",
+        "change",
+        "meetings",
+        "and",
+        "fix",
+        "conflicts",
+        "use"
+      ],
+      "skillFile": "calendar/SKILL.md",
+      "resources": [
+        "calendar/references/recurrence.md"
+      ]
+    },
+    {
+      "id": "inbox",
+      "slug": "inbox",
+      "name": "inbox",
+      "category": "business-operations",
+      "description": "Find important email, sort threads, prepare replies and clean a mailbox. Use for missed commitments, email follow-ups, labels and spam checks. Use subscriptions-and-bills for paid service changes.",
+      "tags": [
+        "inbox",
+        "business",
+        "operations",
+        "find",
+        "important",
+        "email",
+        "sort",
+        "threads",
+        "prepare",
+        "replies",
+        "and",
+        "clean",
+        "mailbox",
+        "use",
+        "for",
+        "missed",
+        "commitments"
+      ],
+      "skillFile": "inbox/SKILL.md",
+      "resources": []
+    },
+    {
+      "id": "files-and-knowledge",
+      "slug": "files-and-knowledge",
+      "name": "files-and-knowledge",
+      "category": "business-operations",
+      "description": "Find files, organize a document collection and turn verified notes into a useful knowledge record. Use for Drive searches, duplicate files, meeting notes and source-linked knowledge pages.",
+      "tags": [
+        "files-and-knowledge",
+        "files",
+        "and",
+        "knowledge",
+        "business",
+        "operations",
+        "find",
+        "organize",
+        "document",
+        "collection",
+        "turn",
+        "verified",
+        "notes",
+        "into"
+      ],
+      "skillFile": "files-and-knowledge/SKILL.md",
+      "resources": []
+    },
+    {
+      "id": "project-operations",
+      "slug": "project-operations",
+      "name": "project-operations",
+      "category": "business-operations",
+      "description": "Turn project sources into checked tasks, status reports and delivery plans. Use for meeting actions, issue routing, risks, onboarding checklists and project follow-up.",
+      "tags": [
+        "project-operations",
+        "project",
+        "operations",
+        "business",
+        "turn",
+        "sources",
+        "into",
+        "checked",
+        "tasks",
+        "status",
+        "reports",
+        "and",
+        "delivery",
+        "plans",
+        "use"
+      ],
+      "skillFile": "project-operations/SKILL.md",
+      "resources": []
+    },
+    {
+      "id": "hiring-and-career",
+      "slug": "hiring-and-career",
+      "name": "hiring-and-career",
+      "category": "business-operations",
+      "description": "Find jobs, prepare applications and interviews, and organize a hiring process. Use for role matches, resumes, candidate coordination, application tracking and scholarship searches.",
+      "tags": [
+        "hiring-and-career",
+        "hiring",
+        "and",
+        "career",
+        "business",
+        "operations",
+        "find",
+        "jobs",
+        "prepare",
+        "applications",
+        "interviews",
+        "organize",
+        "process"
+      ],
+      "skillFile": "hiring-and-career/SKILL.md",
+      "resources": []
+    },
+    {
+      "id": "subscriptions-and-bills",
+      "slug": "subscriptions-and-bills",
+      "name": "subscriptions-and-bills",
+      "category": "business-operations",
+      "description": "Find recurring charges, compare service plans, cancel subscriptions and prepare bill disputes. Use for renewals, free trials, unused services and utility savings. Use business-finance for company invoices.",
+      "tags": [
+        "subscriptions-and-bills",
+        "subscriptions",
+        "and",
+        "bills",
+        "business",
+        "operations",
+        "find",
+        "recurring",
+        "charges",
+        "compare",
+        "service",
+        "plans",
+        "cancel",
+        "prepare"
+      ],
+      "skillFile": "subscriptions-and-bills/SKILL.md",
+      "resources": []
+    },
+    {
+      "id": "writing-and-content",
+      "slug": "writing-and-content",
+      "name": "writing-and-content",
+      "category": "business-operations",
+      "description": "Write or revise messages, essays, newsletters and reusable content in the user's voice. Use for content plans, transcript reuse and publication preparation. Use inbox for mailbox actions.",
+      "tags": [
+        "writing-and-content",
+        "writing",
+        "and",
+        "content",
+        "business",
+        "operations",
+        "write",
+        "revise",
+        "messages",
+        "essays",
+        "newsletters",
+        "reusable",
+        "the",
+        "user"
+      ],
+      "skillFile": "writing-and-content/SKILL.md",
+      "resources": []
+    },
+    {
+      "id": "research",
+      "slug": "research",
+      "name": "research",
+      "category": "business-operations",
+      "description": "Research current facts, compare options and find a useful shortlist with verified sources. Use for searches, recommendations and decisions with several constraints.",
+      "tags": [
+        "research",
+        "business",
+        "operations",
+        "current",
+        "facts",
+        "compare",
+        "options",
+        "and",
+        "find",
+        "useful",
+        "shortlist",
+        "with",
+        "verified",
+        "sources",
+        "use",
+        "for"
+      ],
+      "skillFile": "research/SKILL.md",
+      "resources": [
+        "research/references/corpus.md"
+      ]
+    },
+    {
+      "id": "connected-apps",
+      "slug": "connected-apps",
+      "name": "connected-apps",
+      "category": "business-operations",
+      "description": "Playbook for connected-apps",
+      "tags": [
+        "connected-apps",
+        "connected",
+        "apps",
+        "business",
+        "operations"
+      ],
+      "skillFile": "connected-apps/SKILL.md",
+      "resources": []
+    },
+    {
+      "id": "schedules-and-watches",
+      "slug": "schedules-and-watches",
+      "name": "schedules-and-watches",
+      "category": "business-operations",
+      "description": "Playbook for schedules-and-watches",
+      "tags": [
+        "schedules-and-watches",
+        "schedules",
+        "and",
+        "watches",
+        "business",
+        "operations"
+      ],
+      "skillFile": "schedules-and-watches/SKILL.md",
+      "resources": []
+    },
+    {
+      "id": "customer-support-ops",
+      "slug": "customer-support-ops",
+      "name": "customer-support-ops",
+      "category": "business-operations",
+      "description": "Sort support requests, investigate account or order issues and prepare accurate customer replies. Use for tickets, service deadlines, refunds, escalation and support knowledge updates.",
+      "tags": [
+        "customer-support-ops",
+        "customer",
+        "support",
+        "ops",
+        "business",
+        "operations",
+        "sort",
+        "requests",
+        "investigate",
+        "account",
+        "order",
+        "issues",
+        "and",
+        "prepare",
+        "accurate"
+      ],
+      "skillFile": "customer-support-ops/SKILL.md",
+      "resources": []
+    },
+    {
+      "id": "n8n-workflows",
+      "slug": "n8n-workflows",
+      "name": "n8n",
+      "category": "business-operations",
+      "description": "Use only when the user names n8n, or continues work on an n8n workflow or Agent already in this conversation, and wants something in their connected n8n, such as building, changing, testing, debugging, publishing or explaining it. Otherwise use Jeenu's own tasks and schedules, even when n8n is connected.",
+      "tags": [
+        "n8n-workflows",
+        "n8n",
+        "workflows",
+        "business",
+        "operations",
+        "use",
+        "only",
+        "when",
+        "the",
+        "user",
+        "names",
+        "continues",
+        "work",
+        "workflow",
+        "agent",
+        "already"
+      ],
+      "skillFile": "n8n-workflows/SKILL.md",
+      "resources": [
+        "n8n-workflows/references/telegram.md"
       ]
     }
   ]

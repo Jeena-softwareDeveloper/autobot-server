@@ -12,8 +12,10 @@ import {
   appLiveDashboardService,
   invalidateAppLiveDashboardCache
 } from './appLiveDashboard.service.js';
+import { prisma } from '../../config/prisma.js';
 import { mcpManager } from './mcpManager.js';
-import { universalIntegrations } from './universalIntegrations.js';
+import { n8nMultiTenantService } from './n8nMultiTenant.service.js';
+import { ensureEngineTablesOnce, universalIntegrations } from './universalIntegrations.js';
 
 const appKeyParamsSchema = z.object({
   appKey: z.string().trim().min(2).max(60)
@@ -466,6 +468,111 @@ export async function automationRoutes(app: FastifyInstance): Promise<void> {
         return sendSuccess(reply, deleted, 200);
       }
     );
+
+    authed.get('/n8n/workflows', async (request, reply) => {
+      const tenantId = request.tenant?.tenantId;
+      if (!tenantId) throw AppError.forbidden('Tenant context required', 'TENANT_CONTEXT_REQUIRED');
+      const res = await n8nMultiTenantService.listTenantWorkflows(tenantId);
+      return sendSuccess(reply, res, 200);
+    });
+
+    authed.post('/n8n/workflows', async (request, reply) => {
+      const tenantId = request.tenant?.tenantId;
+      if (!tenantId) throw AppError.forbidden('Tenant context required', 'TENANT_CONTEXT_REQUIRED');
+      const body = z
+        .object({
+          n8nWorkflowId: z.string().trim().min(1).max(120),
+          name: z.string().trim().min(1).max(160),
+          description: z.string().trim().max(500).optional(),
+          webhookUrl: z.string().url().optional(),
+          triggerMode: z.enum(['WEBHOOK', 'API']).optional()
+        })
+        .parse(request.body ?? {});
+      const row = await n8nMultiTenantService.registerTenantWorkflow({ tenantId, ...body });
+      return sendSuccess(reply, row, 201);
+    });
+
+    authed.delete('/n8n/workflows/:n8nWorkflowId', async (request, reply) => {
+      const tenantId = request.tenant?.tenantId;
+      if (!tenantId) throw AppError.forbidden('Tenant context required', 'TENANT_CONTEXT_REQUIRED');
+      const params = z.object({ n8nWorkflowId: z.string().trim().min(1) }).parse(request.params);
+      const res = await n8nMultiTenantService.removeTenantWorkflow(tenantId, params.n8nWorkflowId);
+      return sendSuccess(reply, res, 200);
+    });
+
+    authed.post('/n8n/workflows/:n8nWorkflowId/trigger', async (request, reply) => {
+      const tenantId = request.tenant?.tenantId;
+      if (!tenantId) throw AppError.forbidden('Tenant context required', 'TENANT_CONTEXT_REQUIRED');
+      const params = z.object({ n8nWorkflowId: z.string().trim().min(1) }).parse(request.params);
+      const body = z
+        .object({ payload: z.record(z.unknown()).optional() })
+        .optional()
+        .parse(request.body);
+      const res = await n8nMultiTenantService.triggerTenantWorkflow({
+        tenantId,
+        n8nWorkflowId: params.n8nWorkflowId,
+        payload: body?.payload
+      });
+      return sendSuccess(reply, res, 200);
+    });
+
+    authed.get('/memory', async (request, reply) => {
+      const tenantId = request.tenant?.tenantId;
+      if (!tenantId) throw AppError.forbidden('Tenant context required', 'TENANT_CONTEXT_REQUIRED');
+      await ensureEngineTablesOnce();
+      const rows = await prisma.tenantMemoryFact.findMany({
+        where: { tenantId },
+        orderBy: { createdAt: 'desc' },
+        take: 50
+      });
+      return sendSuccess(reply, rows, 200);
+    });
+
+    authed.delete('/memory/:id', async (request, reply) => {
+      const tenantId = request.tenant?.tenantId;
+      if (!tenantId) throw AppError.forbidden('Tenant context required', 'TENANT_CONTEXT_REQUIRED');
+      const params = z.object({ id: z.string().uuid() }).parse(request.params);
+      await ensureEngineTablesOnce();
+      const del = await prisma.tenantMemoryFact.deleteMany({ where: { id: params.id, tenantId } });
+      return sendSuccess(reply, { deleted: del.count }, 200);
+    });
+
+    authed.get('/policies', async (request, reply) => {
+      const tenantId = request.tenant?.tenantId;
+      if (!tenantId) throw AppError.forbidden('Tenant context required', 'TENANT_CONTEXT_REQUIRED');
+      await ensureEngineTablesOnce();
+      const rows = await prisma.tenantPolicyRule.findMany({
+        where: { tenantId },
+        orderBy: { createdAt: 'desc' },
+        take: 50
+      });
+      return sendSuccess(reply, rows, 200);
+    });
+
+    authed.post('/policies', async (request, reply) => {
+      const tenantId = request.tenant?.tenantId;
+      if (!tenantId) throw AppError.forbidden('Tenant context required', 'TENANT_CONTEXT_REQUIRED');
+      const body = z
+        .object({
+          ruleText: z.string().trim().min(3).max(400),
+          mode: z.enum(['ALLOW', 'DENY']).default('ALLOW')
+        })
+        .parse(request.body ?? {});
+      await ensureEngineTablesOnce();
+      const row = await prisma.tenantPolicyRule.create({
+        data: { tenantId, ruleText: body.ruleText, mode: body.mode, isActive: true }
+      });
+      return sendSuccess(reply, row, 201);
+    });
+
+    authed.delete('/policies/:id', async (request, reply) => {
+      const tenantId = request.tenant?.tenantId;
+      if (!tenantId) throw AppError.forbidden('Tenant context required', 'TENANT_CONTEXT_REQUIRED');
+      const params = z.object({ id: z.string().uuid() }).parse(request.params);
+      await ensureEngineTablesOnce();
+      const del = await prisma.tenantPolicyRule.deleteMany({ where: { id: params.id, tenantId } });
+      return sendSuccess(reply, { deleted: del.count }, 200);
+    });
   });
 }
 
