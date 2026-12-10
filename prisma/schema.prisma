@@ -268,6 +268,7 @@ model Tenant {
   workflowRuns       WorkflowRun[]
   blueprint          TenantBlueprint?
   aiSuggestions      AiSuggestion[]
+  appLiveSnapshots   AppLiveSnapshot[]
 
   @@index([ownerProfileId])
   @@index([currentPlanId])
@@ -978,4 +979,16 @@ model AiSuggestion {
   @@unique([tenantId, dedupeKey])
   @@index([tenantId, status, createdAt(sort: Desc)])
   @@index([pendingActionId])
+}
+
+/// Last live state Jeenu saw for a connected app, diffed each autopilot sweep to post update cards.
+model AppLiveSnapshot {
+  tenantId     String   @db.Uuid
+  appKey       String
+  snapshotJson Json
+  updatedAt    DateTime @default(now())
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@id([tenantId, appKey])
 }

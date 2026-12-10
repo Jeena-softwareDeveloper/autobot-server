@@ -110,6 +110,15 @@ export const WORKFLOW_TABLES_SQL = `
   CREATE UNIQUE INDEX IF NOT EXISTS "AiSuggestion_tenantId_dedupeKey_key" ON "AiSuggestion"("tenantId", "dedupeKey");
   CREATE INDEX IF NOT EXISTS "AiSuggestion_tenantId_status_createdAt_idx" ON "AiSuggestion"("tenantId", "status", "createdAt" DESC);
   CREATE INDEX IF NOT EXISTS "AiSuggestion_pendingActionId_idx" ON "AiSuggestion"("pendingActionId");
+
+  CREATE TABLE IF NOT EXISTS "AppLiveSnapshot" (
+    "tenantId" UUID NOT NULL,
+    "appKey" TEXT NOT NULL,
+    "snapshotJson" JSONB NOT NULL,
+    "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT "AppLiveSnapshot_pkey" PRIMARY KEY ("tenantId", "appKey"),
+    CONSTRAINT "AppLiveSnapshot_tenantId_fkey" FOREIGN KEY ("tenantId") REFERENCES "Tenant"("id") ON DELETE CASCADE ON UPDATE CASCADE
+  );
 `;
 
 let ensureWorkflowTablesPromise: Promise<void> | null = null;

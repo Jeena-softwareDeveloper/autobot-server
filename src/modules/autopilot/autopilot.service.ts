@@ -5,6 +5,7 @@ import { pgPool, prisma } from '../../config/prisma.js';
 import { AppError } from '../../utils/appError.js';
 import { isIstQuietHours, istParts } from '../workflows/istTime.js';
 import { ensureWorkflowTablesOnce } from '../workflows/workflow.schema.js';
+import { sweepAppLiveUpdates } from './appLiveUpdates.js';
 import { collectDetectorDrafts } from './autopilot.detectors.js';
 import { postAutopilotCard, setSuggestionStatus } from './autopilot.store.js';
 import { buildDailyBriefing } from './briefing.js';
@@ -14,6 +15,7 @@ export const AUTOPILOT_QUEUE_NAMES = {
 } as const;
 
 const MAX_NEW_CARDS_PER_SWEEP = 3;
+const MAX_LIVE_UPDATE_CARDS_PER_SWEEP = 2;
 const SNOOZE_MS = 2 * 60 * 60 * 1000;
 const BRIEFING_WINDOW_START_HOUR = 9;
 const BRIEFING_WINDOW_END_HOUR = 12;
@@ -98,6 +100,12 @@ class AutopilotService {
       } else if (pendingActionId) {
         await prisma.pendingAgentAction.delete({ where: { id: pendingActionId } }).catch(() => undefined);
       }
+    }
+
+    try {
+      posted += await sweepAppLiveUpdates(tenantId, now, MAX_LIVE_UPDATE_CARDS_PER_SWEEP);
+    } catch (err) {
+      logger.warn({ err, tenantId }, 'App live updates sweep failed');
     }
     return { posted };
   }

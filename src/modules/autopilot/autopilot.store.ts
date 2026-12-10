@@ -152,6 +152,75 @@ export async function postAutopilotCard(
   return { id: suggestionId, created: true };
 }
 
+export const APP_LIVE_UPDATE_KIND = 'APP_LIVE_UPDATE';
+
+/**
+ * Drops a connected app's live dashboard into the owner's chat as a GENERATIVE_UI card.
+ * The feed row only exists so the app notices a new card; an app keeps at most one open row.
+ */
+export async function postAppLiveUpdateCard(
+  tenantId: string,
+  input: {
+    appKey: string;
+    title: string;
+    text: string;
+    generativeUi: Record<string, unknown>;
+    dedupeKey: string;
+  }
+): Promise<{ id: string | null; created: boolean }> {
+  await ensureWorkflowTablesOnce();
+  await prisma.aiSuggestion.updateMany({
+    where: { tenantId, kind: APP_LIVE_UPDATE_KIND, subjectId: input.appKey, status: 'NEW' },
+    data: { status: 'DONE', resolvedAt: new Date() }
+  });
+
+  const inserted = await pgPool.query<{ id: string }>(
+    `INSERT INTO "AiSuggestion" ("tenantId", "kind", "tier", "title", "body", "subjectId", "dedupeKey")
+     VALUES ($1, $2, 'INFO', $3, $4, $5, $6)
+     ON CONFLICT ("tenantId", "dedupeKey") DO NOTHING
+     RETURNING "id"`,
+    [
+      tenantId,
+      APP_LIVE_UPDATE_KIND,
+      input.title.slice(0, 200),
+      input.text.slice(0, 2000),
+      input.appKey,
+      input.dedupeKey
+    ]
+  );
+  const suggestionId = inserted.rows[0]?.id;
+  if (!suggestionId) {
+    return { id: null, created: false };
+  }
+
+  try {
+    const session = await resolveOwnerSession(tenantId);
+    if (session) {
+      const widget = { type: 'GENERATIVE_UI', data: { ...input.generativeUi, suggestionId } };
+      const message = await prisma.jeenuChatMessage.create({
+        data: {
+          sessionId: session.sessionId,
+          tenantId,
+          profileId: session.profileId,
+          role: 'assistant',
+          text: input.text,
+          intent: 'AUTOPILOT',
+          uiWidgetJson: widget as unknown as Prisma.InputJsonValue
+        },
+        select: { id: true }
+      });
+      await Promise.all([
+        prisma.aiSuggestion.update({ where: { id: suggestionId }, data: { chatMessageId: message.id } }),
+        prisma.jeenuChatSession.update({ where: { id: session.sessionId }, data: { updatedAt: new Date() } })
+      ]);
+    }
+  } catch (err) {
+    logger.warn({ err, tenantId, appKey: input.appKey }, 'App live update stored but chat delivery failed');
+  }
+
+  return { id: suggestionId, created: true };
+}
+
 /** Keeps the feed row and its chat widget in sync after the owner acts on a card. */
 export async function setSuggestionStatus(
   where: { tenantId: string; suggestionId?: string; pendingActionId?: string },
