@@ -11,6 +11,7 @@ import {
   extractWhatsAppClientCredentials,
   universalIntegrations
 } from '../engine/universalIntegrations.js';
+import { leadFollowUpService } from '../leads/leadFollowUp.service.js';
 import { inboxRepository } from './inbox.repository.js';
 import {
   whatsappWebhookPayloadSchema,
@@ -246,6 +247,17 @@ export class InboxService {
           }
 
           processed += 1;
+
+          // Auto-Cancel Guard: cancel remaining scheduled follow-up jobs when customer replies
+          if (persisted.leadId) {
+            await leadFollowUpService
+              .cancelFollowUpsForLead(
+                oauth.tenantId,
+                persisted.leadId,
+                'CUSTOMER_REPLIED_WHATSAPP'
+              )
+              .catch(() => 0);
+          }
 
           if (persisted.shouldTriggerAiReply) {
             await boss.send(

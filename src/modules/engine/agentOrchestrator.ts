@@ -826,22 +826,65 @@ function buildCoreTools(
 
     createTool({
       id: 'list_hot_leads',
-      description: 'List hot leads or recent leads captured for the business.',
-      inputSchema: z.object({}),
-      execute: async (_input, ctx) => {
-        const hotPage = await leadService.listLeads(ctx.tenantId, { status: 'HOT', limit: 6 });
-        const isHot = hotPage.items.length > 0;
-        const page = isHot
-          ? hotPage
-          : await leadService.listLeads(ctx.tenantId, { limit: 6 });
+      description:
+        'List CRM leads by stage: HOT/QUALIFIED (buying intent), FOLLOW_UP (pending scheduled follow-ups), WON_TODAY (deals closed today with ₹ value), or ALL recent leads.',
+      inputSchema: z.object({
+        filter: z
+          .enum(['HOT', 'QUALIFIED', 'FOLLOW_UP', 'WON_TODAY', 'ALL'])
+          .optional()
+      }),
+      execute: async (input, ctx) => {
+        const requestedFilter =
+          typeof input['filter'] === 'string' ? input['filter'] : 'QUALIFIED';
+
+        let page;
+        let filterLabel = 'Hot & Qualified Leads';
+
+        if (requestedFilter === 'FOLLOW_UP') {
+          page = await leadService.listLeads(ctx.tenantId, {
+            hasPendingFollowUp: true,
+            limit: 8
+          });
+          filterLabel = 'Pending Follow-Ups';
+        } else if (requestedFilter === 'WON_TODAY') {
+          page = await leadService.listLeads(ctx.tenantId, {
+            closedToday: true,
+            limit: 8
+          });
+          filterLabel = 'Sales Closed Today';
+        } else if (requestedFilter === 'ALL') {
+          page = await leadService.listLeads(ctx.tenantId, { limit: 8 });
+          filterLabel = 'Recent Leads';
+        } else {
+          const qualifiedPage = await leadService.listLeads(ctx.tenantId, {
+            status: 'QUALIFIED',
+            limit: 8
+          });
+          if (qualifiedPage.items.length > 0) {
+            page = qualifiedPage;
+            filterLabel = 'Hot & Qualified Leads';
+          } else {
+            page = await leadService.listLeads(ctx.tenantId, { limit: 8 });
+            filterLabel = 'Recent Leads';
+          }
+        }
+
+        const wonRevenuePaise = page.items.reduce(
+          (acc, item) => acc + (item.dealAmountPaise ? Number(item.dealAmountPaise) : 0),
+          0
+        );
+
         return {
-          summary: `Found ${page.items.length} ${isHot ? 'hot' : 'recent'} leads.`,
+          summary:
+            requestedFilter === 'WON_TODAY'
+              ? `Found ${page.items.length} sale(s) closed today${wonRevenuePaise > 0 ? ` totaling ${formatPaiseToInr(BigInt(Math.round(wonRevenuePaise)))}` : ''}.`
+              : `Found ${page.items.length} lead(s) under "${filterLabel}".`,
           terminateLoop: true,
           uiWidget: {
             type: 'HOT_LEADS',
             data: {
               leads: page.items,
-              filterLabel: isHot ? 'Hot Leads' : 'Recent Leads'
+              filterLabel
             }
           }
         };

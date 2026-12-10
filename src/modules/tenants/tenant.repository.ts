@@ -142,7 +142,7 @@ export class TenantRepository {
       botConfig
     ] = await Promise.all([
       prisma.lead.count({ where: { tenantId } }),
-      prisma.lead.count({ where: { tenantId, status: 'HOT' } }),
+      prisma.lead.count({ where: { tenantId, status: { in: ['HOT', 'QUALIFIED'] } } }),
       prisma.conversation.count({
         where: { tenantId, unreadCount: { gt: 0 } }
       }),

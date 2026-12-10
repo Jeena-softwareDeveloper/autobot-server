@@ -1,5 +1,6 @@
 import { InvoiceStatus, OAuthProvider, OAuthStatus } from '@prisma/client';
 import { prisma } from '../../config/prisma.js';
+import { ensureLeadPipelineTablesOnce } from '../leads/leadFollowUp.service.js';
 import { getIstDateWindow } from '../recovery/recovery.repository.js';
 
 async function loadChannelConnectionAndConfig(tenantId: string) {
@@ -84,6 +85,7 @@ async function loadChannelConnectionAndConfig(tenantId: string) {
 
 export class ActivitiesRepository {
   async getLiveWorkspaceSnapshot(tenantId: string) {
+    await ensureLeadPipelineTablesOnce();
     const { istDayStartUtc, istDayEndUtc } = getIstDateWindow();
 
     const [
@@ -91,6 +93,8 @@ export class ActivitiesRepository {
       totalLeadsCount,
       hotLeadsCount,
       leadsTodayCount,
+      pendingFollowUpsCount,
+      wonTodayAgg,
       activeChatsCount,
       waitingChatsCount,
       billedTodayAgg,
@@ -104,12 +108,27 @@ export class ActivitiesRepository {
     ] = await Promise.all([
       loadChannelConnectionAndConfig(tenantId),
       prisma.lead.count({ where: { tenantId } }),
-      prisma.lead.count({ where: { tenantId, status: 'HOT' } }),
+      prisma.lead.count({ where: { tenantId, status: { in: ['HOT', 'QUALIFIED'] } } }),
       prisma.lead.count({
         where: {
           tenantId,
           createdAt: { gte: istDayStartUtc, lt: istDayEndUtc }
         }
+      }),
+      prisma.lead.count({
+        where: {
+          tenantId,
+          OR: [{ status: 'FOLLOW_UP' }, { nextFollowUpAt: { not: null } }]
+        }
+      }),
+      prisma.lead.aggregate({
+        where: {
+          tenantId,
+          status: { in: ['WON', 'CONVERTED'] },
+          closedAt: { gte: istDayStartUtc, lt: istDayEndUtc }
+        },
+        _sum: { dealAmountPaise: true },
+        _count: { id: true }
       }),
       prisma.conversation.count({ where: { tenantId } }),
       prisma.conversation.count({
@@ -225,6 +244,9 @@ export class ActivitiesRepository {
         activeLeadsCount: totalLeadsCount,
         hotLeadsCount,
         leadsTodayCount,
+        pendingFollowUpsCount,
+        wonTodayCount: wonTodayAgg._count.id,
+        wonRevenueTodayPaise: wonTodayAgg._sum.dealAmountPaise ?? 0n,
         liveChatsCount: activeChatsCount,
         waitingChatsCount,
         billedTodayPaise: billedTodayAgg._sum.totalPaise ?? 0n,

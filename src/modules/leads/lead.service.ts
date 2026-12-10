@@ -14,13 +14,16 @@ import {
   extractWhatsAppClientCredentials,
   universalIntegrations
 } from '../engine/universalIntegrations.js';
+import { invalidateDashboardSummaryCache } from '../tenants/tenant.service.js';
 import { leadRepository } from './lead.repository.js';
+import { leadFollowUpService } from './leadFollowUp.service.js';
 import {
   metaWebhookPayloadSchema,
   type CaptureLeadInput,
   type CreateLeadInput,
   type DiscoverLeadsInput,
   type ListLeadsQuery,
+  type LogLeadActivityInput,
   type MetaWebhookVerifyQuery,
   type OutreachInput,
   type UpdateLeadInput
@@ -45,6 +48,7 @@ export type OutreachLeadsJob = {
   leadId?: string;
   leadIds?: string[];
   isManualTrigger?: boolean;
+  isMetaInstantGreeting?: boolean;
 };
 
 const MIN_OUTREACH_DELAY_SEC = 20;
@@ -59,12 +63,16 @@ export type MetaLeadIngestJob = {
   oauthConnectionId: string;
   pageId: string;
   leadgenId: string;
+  campaignId?: string;
+  adId?: string;
+  formId?: string;
 };
 
 export class LeadService {
   async enqueueAutoOutreachForLeads(
     tenantId: string,
-    leadIds: string[]
+    leadIds: string[],
+    options?: { isMetaInstantGreeting?: boolean }
   ): Promise<{
     queuedCount: number;
     delaySecondsList: number[];
@@ -72,10 +80,11 @@ export class LeadService {
     skillEnabled: boolean;
   }> {
     const eligibility = await leadRepository.resolveOutreachEligibility(tenantId);
+    const bypassColdOutreachGate = Boolean(options?.isMetaInstantGreeting);
 
     if (
       !eligibility.whatsappConnected ||
-      !eligibility.skillEnabled ||
+      (!bypassColdOutreachGate && !eligibility.skillEnabled) ||
       leadIds.length === 0
     ) {
       return {
@@ -90,7 +99,9 @@ export class LeadService {
       0,
       eligibility.dailyOutreachLimit - eligibility.dailySentCount
     );
-    const eligibleLeadIds = Array.from(new Set(leadIds)).slice(0, remainingDaily);
+    const eligibleLeadIds = bypassColdOutreachGate
+      ? Array.from(new Set(leadIds))
+      : Array.from(new Set(leadIds)).slice(0, remainingDaily);
 
     const delaySecondsList: number[] = [];
     for (let index = 0; index < eligibleLeadIds.length; index += 1) {
@@ -99,14 +110,17 @@ export class LeadService {
         continue;
       }
 
-      const delaySeconds = randomOutreachDelaySeconds() + index * 12;
+      const delaySeconds = bypassColdOutreachGate
+        ? 2 + index * 2
+        : randomOutreachDelaySeconds() + index * 12;
       const startAfter = new Date(Date.now() + delaySeconds * 1000);
 
       await boss.send(
         LEAD_QUEUE_NAMES.OUTREACH,
         {
           tenantId,
-          leadId
+          leadId,
+          ...(bypassColdOutreachGate ? { isMetaInstantGreeting: true } : {})
         } satisfies OutreachLeadsJob,
         {
           startAfter,
@@ -123,7 +137,8 @@ export class LeadService {
       {
         tenantId,
         queuedCount: delaySecondsList.length,
-        remainingDaily
+        remainingDaily,
+        isMetaInstantGreeting: bypassColdOutreachGate
       },
       'Enqueued automated WhatsApp outreach jobs'
     );
@@ -209,6 +224,12 @@ export class LeadService {
     }
 
     const outreachResult = await this.enqueueAutoOutreachForLeads(tenantId, [lead.id]);
+    await leadFollowUpService
+      .scheduleFollowUpCadence(tenantId, lead.id, { reason: 'CAPTURED_NEW_LEAD' })
+      .catch((err) => {
+        logger.warn({ err, tenantId, leadId: lead.id }, 'Failed to schedule follow-up cadence');
+      });
+    invalidateDashboardSummaryCache(tenantId);
 
     return {
       lead,
@@ -270,6 +291,12 @@ export class LeadService {
 
     if (isNew) {
       await this.enqueueAutoOutreachForLeads(tenantId, [lead.id]);
+      await leadFollowUpService
+        .scheduleFollowUpCadence(tenantId, lead.id, { reason: 'MANUAL_NEW_LEAD' })
+        .catch((err) => {
+          logger.warn({ err, tenantId, leadId: lead.id }, 'Failed to schedule follow-up cadence');
+        });
+      invalidateDashboardSummaryCache(tenantId);
     }
 
     return lead;
@@ -281,6 +308,8 @@ export class LeadService {
       cursor: pagination.cursor,
       limit: pagination.limit,
       status: query.status,
+      hasPendingFollowUp: query.hasPendingFollowUp,
+      closedToday: query.closedToday,
       sourceCode: query.sourceCode,
       search: query.search
     });
@@ -310,7 +339,85 @@ export class LeadService {
     if (!updated) {
       throw AppError.notFound('Lead not found', 'LEAD_NOT_FOUND');
     }
+
+    if (
+      input.status === 'WON' ||
+      input.status === 'CONVERTED' ||
+      input.status === 'LOST' ||
+      input.status === 'QUALIFIED' ||
+      input.status === 'HOT'
+    ) {
+      await leadFollowUpService.cancelFollowUpsForLead(
+        tenantId,
+        leadId,
+        `STAGE_${input.status}`
+      );
+    } else if (input.status === 'FOLLOW_UP') {
+      await leadFollowUpService.scheduleFollowUpCadence(tenantId, leadId, {
+        reason: 'OWNER_FOLLOW_UP_STAGE'
+      });
+    }
+
+    invalidateDashboardSummaryCache(tenantId);
     return updated;
+  }
+
+  async logLeadActivity(
+    tenantId: string,
+    profileId: string,
+    leadId: string,
+    input: LogLeadActivityInput
+  ) {
+    const nextStatus =
+      input.outcome === 'ANSWERED_INTERESTED'
+        ? 'QUALIFIED'
+        : input.outcome === 'CLOSED_WON'
+          ? 'WON'
+          : input.outcome === 'CLOSED_LOST'
+            ? 'LOST'
+            : 'FOLLOW_UP';
+
+    const parsedNextFollowUp = input.nextFollowUpAt
+      ? new Date(input.nextFollowUpAt)
+      : nextStatus === 'FOLLOW_UP'
+        ? new Date(Date.now() + 2 * 60 * 60 * 1000)
+        : null;
+
+    const dealAmountPaise =
+      typeof input.dealAmount === 'number'
+        ? BigInt(Math.round(input.dealAmount * 100))
+        : undefined;
+
+    const updated = await leadRepository.logCallActivityScoped({
+      tenantId,
+      leadId,
+      profileId,
+      outcome: input.outcome,
+      nextStatus,
+      notes: input.notes,
+      nextFollowUpAt: parsedNextFollowUp,
+      dealAmountPaise
+    });
+
+    if (!updated) {
+      throw AppError.notFound('Lead not found', 'LEAD_NOT_FOUND');
+    }
+
+    if (nextStatus === 'FOLLOW_UP') {
+      await leadFollowUpService.scheduleFollowUpCadence(tenantId, leadId, {
+        startAt: parsedNextFollowUp ?? undefined,
+        reason: input.outcome
+      });
+    } else {
+      await leadFollowUpService.cancelFollowUpsForLead(
+        tenantId,
+        leadId,
+        input.outcome
+      );
+    }
+
+    invalidateDashboardSummaryCache(tenantId);
+    return this.getLeadById(tenantId, leadId);
   }
 
   async enqueueOutreach(
@@ -393,7 +500,10 @@ export class LeadService {
             tenantId: connection.tenantId,
             oauthConnectionId: connection.id,
             pageId,
-            leadgenId: change.value.leadgen_id
+            leadgenId: change.value.leadgen_id,
+            campaignId: change.value.campaign_id,
+            adId: change.value.ad_id,
+            formId: change.value.form_id
           } satisfies MetaLeadIngestJob,
           {
             retryLimit: 3,

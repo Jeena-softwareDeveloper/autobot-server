@@ -56,7 +56,10 @@ enum LeadStatus {
   NEW
   AI_CHATTING
   HOT
+  QUALIFIED
+  FOLLOW_UP
   CONVERTED
+  WON
   LOST
 }
 
@@ -259,6 +262,8 @@ model Tenant {
   jeenuChatSessions  JeenuChatSession[]
   jeenuChatMessages  JeenuChatMessage[]
   memoryFacts        TenantMemoryFact[]
+  leadActivities     LeadActivity[]
+  leadFollowUpJobs   LeadFollowUpJob[]
 
   @@index([ownerProfileId])
   @@index([currentPlanId])
@@ -408,21 +413,68 @@ model Lead {
   contactPhone      String
   companyName       String?
   city              String?
+  campaignId        String?
+  metadataJson      Json?
   status            LeadStatus @default(NEW)
   aiAutoReply       Boolean    @default(true)
   aiSummary         String?
+  lastOutcome       String?
+  nextFollowUpAt    DateTime?
+  dealAmountPaise   BigInt?
+  closedAt          DateTime?
   lastContactedAt   DateTime?
   createdAt         DateTime   @default(now())
   updatedAt         DateTime   @updatedAt
 
-  tenant       Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  source       LeadSource    @relation(fields: [sourceId], references: [id], onDelete: Restrict)
-  assignedTo   Profile?      @relation("LeadAssignedTo", fields: [assignedProfileId], references: [id], onDelete: SetNull)
+  tenant       Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  source       LeadSource        @relation(fields: [sourceId], references: [id], onDelete: Restrict)
+  assignedTo   Profile?          @relation("LeadAssignedTo", fields: [assignedProfileId], references: [id], onDelete: SetNull)
   conversation Conversation?
   invoices     Invoice[]
+  activities   LeadActivity[]
+  followUpJobs LeadFollowUpJob[]
 
   @@unique([tenantId, contactPhone])
   @@index([tenantId, status, createdAt(sort: Desc)])
+  @@index([tenantId, nextFollowUpAt])
+}
+
+model LeadActivity {
+  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId        String    @db.Uuid
+  leadId          String    @db.Uuid
+  profileId       String?   @db.Uuid
+  activityType    String
+  outcome         String?
+  notes           String?   @db.Text
+  dealAmountPaise BigInt?
+  nextFollowUpAt  DateTime?
+  createdAt       DateTime  @default(now())
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  lead   Lead   @relation(fields: [leadId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, leadId, createdAt(sort: Desc)])
+}
+
+model LeadFollowUpJob {
+  id           String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId     String    @db.Uuid
+  leadId       String    @db.Uuid
+  bossJobId    String?
+  stepIndex    Int
+  delayLabel   String
+  scheduledFor DateTime
+  status       String    @default("SCHEDULED")
+  cancelReason String?
+  resolvedAt   DateTime?
+  createdAt    DateTime  @default(now())
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  lead   Lead   @relation(fields: [leadId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, leadId, status])
+  @@index([bossJobId])
 }
 
 model Conversation {

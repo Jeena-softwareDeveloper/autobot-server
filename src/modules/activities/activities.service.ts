@@ -30,7 +30,11 @@ export interface LiveBotFlowItem {
 
 export interface LivePipelineSnapshot {
   activeLeadsCount: number;
+  hotLeadsCount?: number;
   leadsTodayCount: number;
+  pendingFollowUpsCount?: number;
+  wonTodayCount?: number;
+  wonRevenueTodayPaise?: string;
   liveChatsCount: number;
   waitingChatsCount: number;
   billedTodayPaise: string;
@@ -46,7 +50,15 @@ export type LiveMovementTarget =
       conversationId: string;
       contactName: string;
       contactPhone: string;
-      leadStatus: 'NEW' | 'AI_CHATTING' | 'HOT' | 'CONVERTED' | 'LOST';
+      leadStatus:
+        | 'NEW'
+        | 'AI_CHATTING'
+        | 'HOT'
+        | 'QUALIFIED'
+        | 'FOLLOW_UP'
+        | 'CONVERTED'
+        | 'WON'
+        | 'LOST';
     }
   | { kind: 'invoice'; invoiceId: string };
 
@@ -300,7 +312,11 @@ export class ActivitiesService {
       flows,
       pipeline: {
         activeLeadsCount: pipeline.activeLeadsCount,
+        hotLeadsCount: pipeline.hotLeadsCount,
         leadsTodayCount: pipeline.leadsTodayCount,
+        pendingFollowUpsCount: pipeline.pendingFollowUpsCount,
+        wonTodayCount: pipeline.wonTodayCount,
+        wonRevenueTodayPaise: pipeline.wonRevenueTodayPaise.toString(),
         liveChatsCount: pipeline.liveChatsCount,
         waitingChatsCount: pipeline.waitingChatsCount,
         billedTodayPaise: pipeline.billedTodayPaise.toString(),

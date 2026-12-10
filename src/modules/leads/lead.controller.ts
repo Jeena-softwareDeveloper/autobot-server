@@ -8,6 +8,7 @@ import type {
   DiscoverLeadsInput,
   LeadIdParams,
   ListLeadsQuery,
+  LogLeadActivityInput,
   MetaWebhookVerifyQuery,
   OutreachInput,
   UpdateLeadInput
@@ -73,6 +74,18 @@ export class LeadController {
     const params = request.params as LeadIdParams;
     const body = request.body as UpdateLeadInput;
     const result = await leadService.updateLead(tenantId, params.leadId, body);
+    return sendSuccess(reply, result, 200);
+  }
+
+  async logActivity(request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply> {
+    const profileId = request.auth?.profileId;
+    const tenantId = request.tenant?.tenantId;
+    if (!profileId || !tenantId) {
+      throw AppError.forbidden('Tenant context required', 'TENANT_CONTEXT_REQUIRED');
+    }
+    const params = request.params as LeadIdParams;
+    const body = request.body as LogLeadActivityInput;
+    const result = await leadService.logLeadActivity(tenantId, profileId, params.leadId, body);
     return sendSuccess(reply, result, 200);
   }
 

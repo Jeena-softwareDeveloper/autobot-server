@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import type PgBoss from 'pg-boss';
 import { logger } from '../../config/logger.js';
 import { generateOutreachMessage } from '../../integrations/deepseekClient.js';
@@ -12,7 +13,9 @@ import {
   universalIntegrations
 } from '../engine/universalIntegrations.js';
 import { knowledgeRepository } from '../tenants/knowledge.repository.js';
+import { invalidateDashboardSummaryCache } from '../tenants/tenant.service.js';
 import { leadRepository } from './lead.repository.js';
+import { leadFollowUpService } from './leadFollowUp.service.js';
 import {
   leadService,
   type DiscoverLeadsJob,
@@ -22,6 +25,13 @@ import {
 
 interface MetaLeadgenResponse {
   id?: string;
+  created_time?: string;
+  ad_id?: string;
+  ad_name?: string;
+  adset_id?: string;
+  campaign_id?: string;
+  campaign_name?: string;
+  form_id?: string;
   field_data?: Array<{
     name?: string;
     values?: string[];
@@ -79,7 +89,7 @@ export async function processMetaLeadIngestJobs(
   jobs: PgBoss.Job<MetaLeadIngestJob>[]
 ): Promise<void> {
   for (const job of jobs) {
-    const { tenantId, leadgenId } = job.data;
+    const { tenantId, leadgenId, pageId } = job.data;
 
     const metaCreds = await universalIntegrations.getTenantCredentials(tenantId, 'meta_ads');
 
@@ -89,7 +99,7 @@ export async function processMetaLeadIngestJobs(
     }
 
     const accessToken = metaCreds.accessToken;
-    const url = `https://graph.facebook.com/v21.0/${encodeURIComponent(leadgenId)}?fields=field_data,created_time`;
+    const url = `https://graph.facebook.com/v21.0/${encodeURIComponent(leadgenId)}?fields=field_data,created_time,ad_id,ad_name,adset_id,campaign_id,campaign_name,form_id`;
     const metaLead = await requestJson<MetaLeadgenResponse>(url, {
       method: 'GET',
       headers: {
@@ -98,11 +108,13 @@ export async function processMetaLeadIngestJobs(
     });
 
     const fields = new Map<string, string>();
+    const rawFieldsObj: Record<string, string> = {};
     for (const item of metaLead.field_data ?? []) {
       const key = item.name?.toLowerCase();
       const value = item.values?.[0]?.trim();
       if (key && value) {
         fields.set(key, value);
+        rawFieldsObj[key] = value;
       }
     }
 
@@ -118,22 +130,63 @@ export async function processMetaLeadIngestJobs(
       fields.get('full_name') ?? fields.get('name') ?? fields.get('first_name') ?? normalizedPhone;
     const companyName = fields.get('company_name') ?? null;
     const city = fields.get('city') ?? null;
+    const campaignId = metaLead.campaign_id ?? job.data.campaignId ?? null;
+    const extraAnswers = Object.entries(rawFieldsObj)
+      .filter(
+        ([k]) =>
+          ![
+            'phone_number',
+            'phone',
+            'mobile_number',
+            'full_name',
+            'name',
+            'first_name'
+          ].includes(k)
+      )
+      .map(([k, v]) => `${k.replace(/_/g, ' ')}: ${v}`)
+      .slice(0, 6);
 
     const sourceId = await leadRepository.resolveSourceIdByCode('meta_ad');
     if (sourceId === null) {
       throw new Error('LeadSource meta_ad is not seeded');
     }
 
-    const lead = await leadRepository.upsertMetaLead(tenantId, sourceId, {
+    const { lead } = await leadRepository.upsertMetaLead(tenantId, sourceId, {
       contactName,
       contactPhone: normalizedPhone,
       companyName,
-      city
+      city,
+      campaignId,
+      aiSummary:
+        extraAnswers.length > 0
+          ? `Meta Ad Lead (${metaLead.campaign_name ?? campaignId ?? 'Form'}): ${extraAnswers.join(' · ')}`
+          : null,
+      metadataJson: {
+        source: 'META_ADS',
+        leadgenId,
+        pageId,
+        campaignId,
+        campaignName: metaLead.campaign_name ?? null,
+        adId: metaLead.ad_id ?? job.data.adId ?? null,
+        adName: metaLead.ad_name ?? null,
+        adsetId: metaLead.adset_id ?? null,
+        formId: metaLead.form_id ?? job.data.formId ?? null,
+        createdTime: metaLead.created_time ?? null,
+        fields: rawFieldsObj
+      } as Prisma.InputJsonValue
     });
 
-    await leadService.enqueueAutoOutreachForLeads(tenantId, [lead.id]);
+    await leadService.enqueueAutoOutreachForLeads(tenantId, [lead.id], {
+      isMetaInstantGreeting: true
+    });
+    await leadFollowUpService
+      .scheduleFollowUpCadence(tenantId, lead.id, { reason: 'META_AD_NEW_LEAD' })
+      .catch((err) => {
+        logger.warn({ err, tenantId, leadId: lead.id }, 'Failed to schedule Meta lead follow-up');
+      });
+    invalidateDashboardSummaryCache(tenantId);
 
-    logger.info({ jobId: job.id, tenantId, leadId: lead.id }, 'Meta lead ingested');
+    logger.info({ jobId: job.id, tenantId, leadId: lead.id, campaignId }, 'Meta lead ingested');
   }
 }
 
@@ -141,7 +194,8 @@ export async function processOutreachLeadsJobs(
   jobs: PgBoss.Job<OutreachLeadsJob>[]
 ): Promise<void> {
   for (const job of jobs) {
-    const { tenantId, leadId, leadIds, isManualTrigger } = job.data;
+    const { tenantId, leadId, leadIds, isManualTrigger, isMetaInstantGreeting } = job.data;
+    const bypassGate = Boolean(isManualTrigger || isMetaInstantGreeting);
     const targetLeadIds = Array.from(
       new Set([...(leadId ? [leadId] : []), ...(leadIds ?? [])])
     );
@@ -163,7 +217,7 @@ export async function processOutreachLeadsJobs(
       continue;
     }
 
-    if (!isManualTrigger && !eligibility.skillEnabled) {
+    if (!bypassGate && !eligibility.skillEnabled) {
       logger.info({ jobId: job.id, tenantId }, 'Lead outreach skill disabled; skipping outreach');
       continue;
     }
@@ -176,7 +230,7 @@ export async function processOutreachLeadsJobs(
       0,
       eligibility.dailyOutreachLimit - eligibility.dailySentCount
     );
-    if (!isManualTrigger && remainingDaily <= 0) {
+    if (!bypassGate && remainingDaily <= 0) {
       logger.warn(
         { jobId: job.id, tenantId, limit: eligibility.dailyOutreachLimit },
         'Daily outreach quota reached'
@@ -185,11 +239,16 @@ export async function processOutreachLeadsJobs(
     }
 
     const summaryPrompt = `${tenantContext.businessName} ${tenantContext.businessCategory}`;
-    const [summaryVector] = await createEmbeddings([summaryPrompt]);
-    const chunks = summaryVector
-      ? await knowledgeRepository.searchSimilarChunks(tenantId, summaryVector, 3)
-      : [];
-    const knowledgeContext = chunks.map((chunk) => chunk.content);
+    let knowledgeContext: string[] = [];
+    try {
+      const [summaryVector] = await createEmbeddings([summaryPrompt]);
+      const chunks = summaryVector
+        ? await knowledgeRepository.searchSimilarChunks(tenantId, summaryVector, 3)
+        : [];
+      knowledgeContext = chunks.map((chunk) => chunk.content);
+    } catch (err) {
+      logger.debug({ err, tenantId }, 'Embedding lookup skipped during outreach');
+    }
 
     const outreachSkill =
       tenantContext.skills.find((item) => item.skillKey === 'leadOutreach') ??
@@ -201,6 +260,10 @@ export async function processOutreachLeadsJobs(
     for (let i = 0; i < leads.length; i += 1) {
       const lead = leads[i];
       if (!lead) {
+        continue;
+      }
+
+      if (!bypassGate && !lead.aiAutoReply) {
         continue;
       }
 
@@ -217,7 +280,7 @@ export async function processOutreachLeadsJobs(
         continue;
       }
 
-      if (!isManualTrigger && remainingDaily <= 0) {
+      if (!bypassGate && remainingDaily <= 0) {
         break;
       }
 

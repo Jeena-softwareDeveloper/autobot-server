@@ -12,7 +12,9 @@ import {
   universalIntegrations
 } from '../engine/universalIntegrations.js';
 import { formatTenantSkill } from '../jeenu/skillGenerator.service.js';
+import { leadFollowUpService } from '../leads/leadFollowUp.service.js';
 import { knowledgeRepository } from '../tenants/knowledge.repository.js';
+import { invalidateDashboardSummaryCache } from '../tenants/tenant.service.js';
 import { inboxRepository } from './inbox.repository.js';
 import type { AiReplyJob } from './inbox.service.js';
 
@@ -95,10 +97,15 @@ export async function processInboxAiReplyJobs(
     const reply = await generateCloserReply({
       tenantId,
       businessName: tenant.businessName,
+      businessCategory: tenant.businessCategory,
+      businessDetails: tenant.businessDetails,
       aiSystemTone: tenant.botConfig.aiSystemTone,
       knowledgeContext: knowledgeSnippets,
       activeSkills: activeSkillsSummary,
       playbooks,
+      leadName: conversation.lead.contactName,
+      leadSource: conversation.lead.source?.label ?? null,
+      leadMetadata: conversation.lead.metadataJson ?? null,
       conversationHistory: recentMessages.map((msg) => ({
         senderType: msg.senderType,
         content: msg.content
@@ -126,6 +133,13 @@ export async function processInboxAiReplyJobs(
         currentStatus: conversation.lead.status
       }
     });
+
+    if (reply.isHotLead) {
+      await leadFollowUpService
+        .cancelFollowUpsForLead(tenantId, conversation.lead.id, 'LEAD_QUALIFIED')
+        .catch(() => 0);
+    }
+    invalidateDashboardSummaryCache(tenantId);
 
     logger.info(
       {

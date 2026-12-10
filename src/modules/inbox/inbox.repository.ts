@@ -1,5 +1,6 @@
 import { LeadStatus, MessageType, Prisma, SenderType } from '@prisma/client';
 import { prisma } from '../../config/prisma.js';
+import { ensureLeadPipelineTablesOnce } from '../leads/leadFollowUp.service.js';
 
 export interface ConversationListItem {
   id: string;
@@ -50,7 +51,7 @@ export class InboxRepository {
     return prisma.conversation.findMany({
       where: {
         tenantId,
-        ...(options.onlyHot ? { lead: { status: 'HOT' } } : {}),
+        ...(options.onlyHot ? { lead: { status: { in: ['HOT', 'QUALIFIED'] } } } : {}),
         ...(options.unreadOnly ? { unreadCount: { gt: 0 } } : {})
       },
       take: options.limit + 1,
@@ -263,9 +264,13 @@ export class InboxRepository {
       });
 
       if (params.leadUpdate) {
+        const isClosed =
+          params.leadUpdate.currentStatus === 'CONVERTED' ||
+          params.leadUpdate.currentStatus === 'WON' ||
+          params.leadUpdate.currentStatus === 'LOST';
         const nextStatus =
-          params.leadUpdate.promoteToHot && params.leadUpdate.currentStatus !== 'CONVERTED'
-            ? 'HOT'
+          params.leadUpdate.promoteToHot && !isClosed
+            ? 'QUALIFIED'
             : params.leadUpdate.currentStatus === 'NEW'
               ? 'AI_CHATTING'
               : params.leadUpdate.currentStatus;
@@ -341,6 +346,7 @@ export class InboxRepository {
     leadId: string;
     shouldTriggerAiReply: boolean;
   }> {
+    await ensureLeadPipelineTablesOnce();
     const now = new Date();
     const preview = params.content.slice(0, 160);
 
@@ -377,6 +383,10 @@ export class InboxRepository {
             contactPhone: params.contactPhone,
             status: 'NEW',
             aiAutoReply: true,
+            metadataJson: {
+              source: 'WHATSAPP',
+              firstInboundAt: now.toISOString()
+            } as Prisma.InputJsonValue,
             lastContactedAt: now
           }
         });
@@ -406,6 +416,15 @@ export class InboxRepository {
             content: params.content,
             externalMessageId: params.externalMessageId,
             deliveryStatus: 'RECEIVED'
+          }
+        });
+
+        await tx.leadActivity.create({
+          data: {
+            tenantId: params.tenantId,
+            leadId: lead.id,
+            activityType: 'WHATSAPP_INBOUND',
+            notes: params.content.slice(0, 250)
           }
         });
 
@@ -446,9 +465,16 @@ export class InboxRepository {
           lead: {
             select: {
               id: true,
+              contactName: true,
               contactPhone: true,
               status: true,
-              aiAutoReply: true
+              aiAutoReply: true,
+              metadataJson: true,
+              source: {
+                select: {
+                  label: true
+                }
+              }
             }
           }
         }

@@ -20,6 +20,11 @@ import {
   type OutreachLeadsJob
 } from '../modules/leads/lead.service.js';
 import {
+  LEAD_FOLLOW_UP_QUEUE,
+  leadFollowUpService,
+  type FollowUpLeadJob
+} from '../modules/leads/leadFollowUp.service.js';
+import {
   processDiscoverLeadsJobs,
   processMetaLeadIngestJobs,
   processOutreachLeadsJobs
@@ -61,6 +66,7 @@ export async function registerWorkers(): Promise<void> {
     LEAD_QUEUE_NAMES.DISCOVER,
     LEAD_QUEUE_NAMES.OUTREACH,
     LEAD_QUEUE_NAMES.META_INGEST,
+    LEAD_FOLLOW_UP_QUEUE,
     INBOX_QUEUE_NAMES.AI_REPLY,
     BILLING_QUEUE_NAMES.DISPATCH_INVOICE,
     RECOVERY_QUEUE_NAMES.DAILY_SWEEP,
@@ -104,6 +110,12 @@ export async function registerWorkers(): Promise<void> {
       1,
       { batchSize: 1, pollingIntervalSeconds: 2 },
       processOutreachLeadsJobs
+    ),
+    registerWorkerPool<FollowUpLeadJob>(
+      LEAD_FOLLOW_UP_QUEUE,
+      1,
+      { batchSize: 2, pollingIntervalSeconds: 5 },
+      (jobs) => leadFollowUpService.processFollowUpJobs(jobs)
     ),
     registerWorkerPool<AiReplyJob>(
       INBOX_QUEUE_NAMES.AI_REPLY,

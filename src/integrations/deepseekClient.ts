@@ -21,15 +21,39 @@ export interface GenerateOutreachMessageParams {
 export interface GenerateCloserReplyParams {
   tenantId?: string;
   businessName: string;
+  businessCategory?: string | null;
+  businessDetails?: string | null;
   aiSystemTone: string;
   knowledgeContext: string[];
   activeSkills?: string[];
   playbooks?: string[];
+  leadName?: string | null;
+  leadSource?: string | null;
+  leadMetadata?: unknown;
   conversationHistory: Array<{
     senderType: string;
     content: string;
   }>;
   latestCustomerMessage: string;
+}
+
+export interface GenerateFollowUpMessageParams {
+  tenantId?: string;
+  businessName: string;
+  businessCategory: string;
+  businessDetails?: string | null;
+  preferredLanguage?: string;
+  aiSystemTone: string;
+  skillCustomPrompt?: string | null;
+  leadName: string;
+  leadNotes?: string | null;
+  leadSource?: string | null;
+  stepIndex: number;
+  totalSteps: number;
+  delayLabel: string;
+  recentMessages: Array<{ senderType: string; content: string }>;
+  knowledgeContext: string[];
+  playbooks?: string[];
 }
 
 export interface CloserReplyResult {
@@ -172,17 +196,26 @@ export async function generateCloserReply(
             : 'Auto-detect the language and script of latestCustomerMessage (English, Tamil, Tanglish, Hindi, Telugu, Kannada, Malayalam, etc.) and ALWAYS reply naturally in that exact same language and style.';
 
   const systemPrompt = [
-    `You are Jeenu, the friendly and knowledgeable AI assistant for "${params.businessName}".`,
+    `You are Jeenu, the friendly and knowledgeable AI assistant for "${params.businessName}"${params.businessCategory ? ` (${params.businessCategory})` : ''}.`,
+    params.businessDetails ? `Business profile: ${params.businessDetails}.` : '',
     replyStyleInstruction,
     'Never describe yourself as a generic AI language model; respond warmly and concisely like a trusted business teammate.',
     'Follow every rule and pricing guideline listed in activeSkills strictly.',
     'Apply conversion, objection-handling, and follow-up tactics from salesPlaybooks when relevant.',
+    'Qualify the customer politely (understand their requirement, budget/quantity, or callback timing) and move interested prospects toward booking, payment, or a quick phone call.',
     'Answer customer queries accurately using only the provided activeSkills, knowledgeContext, and conversation history.',
-    'Mark isHotLead=true if the customer asks for pricing, quotes, booking, bulk orders, callbacks, payment links, or expresses clear purchase intent.',
+    'Mark isHotLead=true as soon as buying intent or qualification criteria is captured (e.g., asking pricing, quotes, eligibility, booking, callback, bulk order, loan/product requirements, or sharing clear requirement details).',
     'Respond strictly as valid JSON with keys: {"replyText": string, "isHotLead": boolean, "leadSummary": string, "confidenceScore": number (0..1)}.'
-  ].join(' ');
+  ]
+    .filter(Boolean)
+    .join(' ');
 
   const userPrompt = JSON.stringify({
+    leadProfile: {
+      name: params.leadName ?? null,
+      source: params.leadSource ?? null,
+      metadata: params.leadMetadata ?? null
+    },
     activeSkills: params.activeSkills ?? [],
     salesPlaybooks: params.playbooks ?? [],
     knowledgeContext: params.knowledgeContext,
@@ -197,6 +230,61 @@ export async function generateCloserReply(
     schema: closerOutputSchema,
     tenantId: params.tenantId,
     operation: 'inbox_closer_reply'
+  });
+}
+
+export async function generateFollowUpMessage(
+  params: GenerateFollowUpMessageParams
+): Promise<{ messageText: string }> {
+  const lang = params.preferredLanguage ?? 'auto';
+  const toneGuide =
+    params.aiSystemTone === 'formal_english'
+      ? 'Formal English (polite, crisp)'
+      : params.aiSystemTone === 'friendly_local'
+        ? 'Friendly Local (warm, natural Indian conversational tone)'
+        : params.aiSystemTone === 'professional_hindi_english'
+          ? 'Hindi + English (warm Hinglish)'
+          : params.aiSystemTone === 'professional_tamil_english'
+            ? 'Tamil + English (warm Tanglish mix)'
+            : 'Match the customer language inferred from recentMessages or notes; otherwise warm Indian business English';
+
+  const stepStrategy =
+    params.stepIndex === 1
+      ? 'Gentle first check-in: ask if they had a chance to look at our message and offer quick answers.'
+      : params.stepIndex === 2
+        ? 'Helpful value check-in: share one practical benefit or ask what exact requirement/budget they have in mind.'
+        : params.stepIndex === 3
+          ? 'Offer a quick 2-minute callback or customized quote if they are still evaluating.'
+          : 'Polite final check-in: ask if this requirement is still active or if you should close the ticket for now.';
+
+  const systemPrompt = [
+    `You are writing WhatsApp follow-up #${params.stepIndex} of ${params.totalSteps} (${params.delayLabel}) on behalf of "${params.businessName}" (${params.businessCategory}).`,
+    `Language preference: ${lang}. Tone: ${toneGuide}.`,
+    params.businessDetails ? `Business profile: ${params.businessDetails}.` : '',
+    params.skillCustomPrompt ? `Follow-up skill instruction: ${params.skillCustomPrompt}.` : '',
+    `Follow-up angle: ${stepStrategy}`,
+    'Write 2 short, warm, human-sounding sentences (no spam, no links, never claim to be an AI).',
+    'Respond strictly as valid JSON: {"messageText": string}.'
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  const userPrompt = JSON.stringify({
+    leadName: params.leadName,
+    leadSource: params.leadSource ?? null,
+    leadNotes: params.leadNotes ?? null,
+    recentMessages: params.recentMessages,
+    businessContext: params.knowledgeContext,
+    salesPlaybooks: params.playbooks ?? []
+  });
+
+  return askDeepSeekJson({
+    systemPrompt,
+    userPrompt,
+    temperature: 0.4,
+    schema: outreachOutputSchema,
+    tenantId: params.tenantId,
+    operation: 'lead_follow_up'
   });
 }
 

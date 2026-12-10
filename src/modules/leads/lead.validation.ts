@@ -46,6 +46,8 @@ export const listLeadsQuerySchema = z.object({
   cursor: z.string().uuid().optional(),
   limit: z.coerce.number().int().min(1).max(100).optional(),
   status: z.nativeEnum(LeadStatus).optional(),
+  hasPendingFollowUp: z.coerce.boolean().optional(),
+  closedToday: z.coerce.boolean().optional(),
   sourceCode: z
     .enum([
       'meta_ad',
@@ -59,6 +61,21 @@ export const listLeadsQuerySchema = z.object({
     ])
     .optional(),
   search: z.string().trim().min(1).max(120).optional()
+});
+
+export const leadOutcomeSchema = z.enum([
+  'ANSWERED_INTERESTED',
+  'CALL_BACK_LATER',
+  'NO_ANSWER',
+  'CLOSED_WON',
+  'CLOSED_LOST'
+]);
+
+export const logLeadActivityBodySchema = z.object({
+  outcome: leadOutcomeSchema,
+  notes: z.string().trim().max(1000).optional(),
+  nextFollowUpAt: z.string().datetime().optional(),
+  dealAmount: z.coerce.number().nonnegative().max(100000000).optional()
 });
 
 export const leadIdParamsSchema = z.object({
@@ -111,7 +128,10 @@ export const metaWebhookPayloadSchema = z.object({
                 .object({
                   page_id: z.string().optional(),
                   leadgen_id: z.string().optional(),
-                  form_id: z.string().optional()
+                  form_id: z.string().optional(),
+                  ad_id: z.string().optional(),
+                  adgroup_id: z.string().optional(),
+                  campaign_id: z.string().optional()
                 })
                 .optional()
             })
@@ -129,5 +149,6 @@ export type ListLeadsQuery = z.infer<typeof listLeadsQuerySchema>;
 export type LeadIdParams = z.infer<typeof leadIdParamsSchema>;
 export type UpdateLeadInput = z.infer<typeof updateLeadBodySchema>;
 export type OutreachInput = z.infer<typeof outreachBodySchema>;
+export type LogLeadActivityInput = z.infer<typeof logLeadActivityBodySchema>;
 export type MetaWebhookVerifyQuery = z.infer<typeof metaWebhookVerifyQuerySchema>;
 export type MetaWebhookPayload = z.infer<typeof metaWebhookPayloadSchema>;

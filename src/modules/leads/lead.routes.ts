@@ -9,6 +9,7 @@ import {
   discoverLeadsBodySchema,
   leadIdParamsSchema,
   listLeadsQuerySchema,
+  logLeadActivityBodySchema,
   metaWebhookVerifyQuerySchema,
   outreachBodySchema,
   updateLeadBodySchema
@@ -83,6 +84,19 @@ export async function leadRoutes(app: FastifyInstance): Promise<void> {
         ]
       },
       leadController.update.bind(leadController)
+    );
+
+    authenticatedApp.post(
+      '/:leadId/activity',
+      {
+        preHandler: [
+          validateRequest({
+            params: leadIdParamsSchema,
+            body: logLeadActivityBodySchema
+          })
+        ]
+      },
+      leadController.logActivity.bind(leadController)
     );
 
     authenticatedApp.post(

@@ -1,7 +1,8 @@
-import { type LeadStatus, OAuthStatus } from '@prisma/client';
+import { type LeadStatus, OAuthStatus, Prisma } from '@prisma/client';
 import { prisma } from '../../config/prisma.js';
 import { getIstDateWindow } from '../recovery/recovery.repository.js';
 import type { CreateLeadInput, UpdateLeadInput } from './lead.validation.js';
+import { ensureLeadPipelineTablesOnce } from './leadFollowUp.service.js';
 
 const CANONICAL_SOURCES: Record<string, { id: number; label: string }> = {
   meta_ad: { id: 1, label: 'Meta Ad' },
@@ -21,9 +22,15 @@ const LEAD_LIST_SELECT = {
   contactPhone: true,
   companyName: true,
   city: true,
+  campaignId: true,
+  metadataJson: true,
   status: true,
   aiAutoReply: true,
   aiSummary: true,
+  lastOutcome: true,
+  nextFollowUpAt: true,
+  dealAmountPaise: true,
+  closedAt: true,
   lastContactedAt: true,
   createdAt: true,
   updatedAt: true,
@@ -39,8 +46,26 @@ const LEAD_LIST_SELECT = {
       fullName: true,
       avatarUrl: true
     }
+  },
+  conversation: {
+    select: {
+      id: true,
+      unreadCount: true,
+      lastMessagePreview: true,
+      lastMessageAt: true
+    }
   }
 } as const;
+
+export interface LeadActivityItem {
+  id: string;
+  activityType: string;
+  outcome: string | null;
+  notes: string | null;
+  dealAmountPaise: string | null;
+  nextFollowUpAt: Date | null;
+  createdAt: Date;
+}
 
 export interface LeadListItem {
   id: string;
@@ -49,9 +74,15 @@ export interface LeadListItem {
   contactPhone: string;
   companyName: string | null;
   city: string | null;
+  campaignId: string | null;
+  metadataJson: unknown;
   status: LeadStatus;
   aiAutoReply: boolean;
   aiSummary: string | null;
+  lastOutcome: string | null;
+  nextFollowUpAt: Date | null;
+  dealAmountPaise: string | null;
+  closedAt: Date | null;
   lastContactedAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
@@ -64,6 +95,40 @@ export interface LeadListItem {
     fullName: string;
     avatarUrl: string | null;
   } | null;
+  conversation: {
+    id: string;
+    unreadCount: number;
+    lastMessagePreview: string | null;
+    lastMessageAt: Date | null;
+  } | null;
+}
+
+type SelectedLeadRow = Prisma.LeadGetPayload<{ select: typeof LEAD_LIST_SELECT }>;
+
+function mapLeadRow(row: SelectedLeadRow): LeadListItem {
+  return {
+    id: row.id,
+    tenantId: row.tenantId,
+    contactName: row.contactName,
+    contactPhone: row.contactPhone,
+    companyName: row.companyName,
+    city: row.city,
+    campaignId: row.campaignId,
+    metadataJson: row.metadataJson ?? null,
+    status: row.status,
+    aiAutoReply: row.aiAutoReply,
+    aiSummary: row.aiSummary,
+    lastOutcome: row.lastOutcome,
+    nextFollowUpAt: row.nextFollowUpAt,
+    dealAmountPaise: row.dealAmountPaise !== null ? row.dealAmountPaise.toString() : null,
+    closedAt: row.closedAt,
+    lastContactedAt: row.lastContactedAt,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+    source: row.source,
+    assignedProfile: row.assignedTo,
+    conversation: row.conversation
+  };
 }
 
 export class LeadRepository {
@@ -111,6 +176,7 @@ export class LeadRepository {
     tenantId: string,
     contactPhone: string
   ): Promise<LeadListItem | null> {
+    await ensureLeadPipelineTablesOnce();
     const row = await prisma.lead.findUnique({
       where: {
         tenantId_contactPhone: {
@@ -125,22 +191,7 @@ export class LeadRepository {
       return null;
     }
 
-    return {
-      id: row.id,
-      tenantId: row.tenantId,
-      contactName: row.contactName,
-      contactPhone: row.contactPhone,
-      companyName: row.companyName,
-      city: row.city,
-      status: row.status,
-      aiAutoReply: row.aiAutoReply,
-      aiSummary: row.aiSummary,
-      lastContactedAt: row.lastContactedAt,
-      createdAt: row.createdAt,
-      updatedAt: row.updatedAt,
-      source: row.source,
-      assignedProfile: row.assignedTo
-    };
+    return mapLeadRow(row);
   }
 
   async findExistingPhonesScoped(
@@ -206,22 +257,7 @@ export class LeadRepository {
       select: LEAD_LIST_SELECT
     });
 
-    return inserted.map((row) => ({
-      id: row.id,
-      tenantId: row.tenantId,
-      contactName: row.contactName,
-      contactPhone: row.contactPhone,
-      companyName: row.companyName,
-      city: row.city,
-      status: row.status,
-      aiAutoReply: row.aiAutoReply,
-      aiSummary: row.aiSummary,
-      lastContactedAt: row.lastContactedAt,
-      createdAt: row.createdAt,
-      updatedAt: row.updatedAt,
-      source: row.source,
-      assignedProfile: row.assignedTo
-    }));
+    return inserted.map(mapLeadRow);
   }
 
   async captureLeadWithDedup(
@@ -255,22 +291,7 @@ export class LeadRepository {
         });
         return {
           isNew: false,
-          lead: {
-            id: updated.id,
-            tenantId: updated.tenantId,
-            contactName: updated.contactName,
-            contactPhone: updated.contactPhone,
-            companyName: updated.companyName,
-            city: updated.city,
-            status: updated.status,
-            aiAutoReply: updated.aiAutoReply,
-            aiSummary: updated.aiSummary,
-            lastContactedAt: updated.lastContactedAt,
-            createdAt: updated.createdAt,
-            updatedAt: updated.updatedAt,
-            source: updated.source,
-            assignedProfile: updated.assignedTo
-          }
+          lead: mapLeadRow(updated)
         };
       }
 
@@ -294,22 +315,7 @@ export class LeadRepository {
 
     return {
       isNew: true,
-      lead: {
-        id: created.id,
-        tenantId: created.tenantId,
-        contactName: created.contactName,
-        contactPhone: created.contactPhone,
-        companyName: created.companyName,
-        city: created.city,
-        status: created.status,
-        aiAutoReply: created.aiAutoReply,
-        aiSummary: created.aiSummary,
-        lastContactedAt: created.lastContactedAt,
-        createdAt: created.createdAt,
-        updatedAt: created.updatedAt,
-        source: created.source,
-        assignedProfile: created.assignedTo
-      }
+      lead: mapLeadRow(created)
     };
   }
 
@@ -327,6 +333,7 @@ export class LeadRepository {
   }
 
   async createLead(tenantId: string, sourceId: number, input: CreateLeadInput) {
+    await ensureLeadPipelineTablesOnce();
     const created = await prisma.lead.create({
       data: {
         tenantId,
@@ -337,51 +344,10 @@ export class LeadRepository {
         companyName: input.companyName ?? null,
         city: input.city ?? null
       },
-      select: {
-        id: true,
-        tenantId: true,
-        contactName: true,
-        contactPhone: true,
-        companyName: true,
-        city: true,
-        status: true,
-        aiAutoReply: true,
-        aiSummary: true,
-        lastContactedAt: true,
-        createdAt: true,
-        updatedAt: true,
-        source: {
-          select: {
-            code: true,
-            label: true
-          }
-        },
-        assignedTo: {
-          select: {
-            id: true,
-            fullName: true,
-            avatarUrl: true
-          }
-        }
-      }
+      select: LEAD_LIST_SELECT
     });
 
-    return {
-      id: created.id,
-      tenantId: created.tenantId,
-      contactName: created.contactName,
-      contactPhone: created.contactPhone,
-      companyName: created.companyName,
-      city: created.city,
-      status: created.status,
-      aiAutoReply: created.aiAutoReply,
-      aiSummary: created.aiSummary,
-      lastContactedAt: created.lastContactedAt,
-      createdAt: created.createdAt,
-      updatedAt: created.updatedAt,
-      source: created.source,
-      assignedProfile: created.assignedTo
-    };
+    return mapLeadRow(created);
   }
 
   async listLeadsCursor(
@@ -390,14 +356,39 @@ export class LeadRepository {
       cursor?: string;
       limit: number;
       status?: LeadStatus;
+      hasPendingFollowUp?: boolean;
+      closedToday?: boolean;
       sourceCode?: string;
       search?: string;
     }
   ): Promise<LeadListItem[]> {
+    await ensureLeadPipelineTablesOnce();
+    const { istDayStartUtc, istDayEndUtc } = getIstDateWindow();
+
+    let statusFilterClause: Prisma.LeadWhereInput = {};
+    if (options.status === 'QUALIFIED' || options.status === 'HOT') {
+      statusFilterClause = { status: { in: ['QUALIFIED', 'HOT'] } };
+    } else if (options.status === 'WON' || options.status === 'CONVERTED') {
+      statusFilterClause = { status: { in: ['WON', 'CONVERTED'] } };
+    } else if (options.status) {
+      statusFilterClause = { status: options.status };
+    }
+
     const rows = await prisma.lead.findMany({
       where: {
         tenantId,
-        ...(options.status ? { status: options.status } : {}),
+        ...statusFilterClause,
+        ...(options.hasPendingFollowUp
+          ? {
+              OR: [{ status: 'FOLLOW_UP' }, { nextFollowUpAt: { not: null } }]
+            }
+          : {}),
+        ...(options.closedToday
+          ? {
+              status: { in: ['WON', 'CONVERTED'] },
+              closedAt: { gte: istDayStartUtc, lt: istDayEndUtc }
+            }
+          : {}),
         ...(options.sourceCode ? { source: { code: options.sourceCode } } : {}),
         ...(options.search
           ? {
@@ -418,91 +409,39 @@ export class LeadRepository {
           }
         : {}),
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      select: {
-        id: true,
-        tenantId: true,
-        contactName: true,
-        contactPhone: true,
-        companyName: true,
-        city: true,
-        status: true,
-        aiAutoReply: true,
-        aiSummary: true,
-        lastContactedAt: true,
-        createdAt: true,
-        updatedAt: true,
-        source: {
-          select: {
-            code: true,
-            label: true
-          }
-        },
-        assignedTo: {
-          select: {
-            id: true,
-            fullName: true,
-            avatarUrl: true
-          }
-        }
-      }
+      select: LEAD_LIST_SELECT
     });
 
-    return rows.map((row) => ({
-      id: row.id,
-      tenantId: row.tenantId,
-      contactName: row.contactName,
-      contactPhone: row.contactPhone,
-      companyName: row.companyName,
-      city: row.city,
-      status: row.status,
-      aiAutoReply: row.aiAutoReply,
-      aiSummary: row.aiSummary,
-      lastContactedAt: row.lastContactedAt,
-      createdAt: row.createdAt,
-      updatedAt: row.updatedAt,
-      source: row.source,
-      assignedProfile: row.assignedTo
-    }));
+    return rows.map(mapLeadRow);
   }
 
   async findLeadByIdScoped(tenantId: string, leadId: string) {
+    await ensureLeadPipelineTablesOnce();
     const lead = await prisma.lead.findFirst({
       where: {
         id: leadId,
         tenantId
       },
       select: {
-        id: true,
-        tenantId: true,
-        contactName: true,
-        contactPhone: true,
-        companyName: true,
-        city: true,
-        status: true,
-        aiAutoReply: true,
-        aiSummary: true,
-        lastContactedAt: true,
-        createdAt: true,
-        updatedAt: true,
-        source: {
-          select: {
-            code: true,
-            label: true
-          }
-        },
-        assignedTo: {
+        ...LEAD_LIST_SELECT,
+        activities: {
+          orderBy: { createdAt: 'desc' },
+          take: 25,
           select: {
             id: true,
-            fullName: true,
-            avatarUrl: true
+            activityType: true,
+            outcome: true,
+            notes: true,
+            dealAmountPaise: true,
+            nextFollowUpAt: true,
+            createdAt: true
           }
         },
-        conversation: {
+        _count: {
           select: {
-            id: true,
-            unreadCount: true,
-            lastMessagePreview: true,
-            lastMessageAt: true
+            followUpJobs: {
+              where: { status: 'SCHEDULED' }
+            }
           }
         }
       }
@@ -513,37 +452,39 @@ export class LeadRepository {
     }
 
     return {
-      id: lead.id,
-      tenantId: lead.tenantId,
-      contactName: lead.contactName,
-      contactPhone: lead.contactPhone,
-      companyName: lead.companyName,
-      city: lead.city,
-      status: lead.status,
-      aiAutoReply: lead.aiAutoReply,
-      aiSummary: lead.aiSummary,
-      lastContactedAt: lead.lastContactedAt,
-      createdAt: lead.createdAt,
-      updatedAt: lead.updatedAt,
-      source: lead.source,
-      assignedProfile: lead.assignedTo,
-      conversation: lead.conversation
+      ...mapLeadRow(lead),
+      pendingFollowUpsCount: lead._count.followUpJobs,
+      activities: lead.activities.map((a) => ({
+        id: a.id,
+        activityType: a.activityType,
+        outcome: a.outcome,
+        notes: a.notes,
+        dealAmountPaise: a.dealAmountPaise !== null ? a.dealAmountPaise.toString() : null,
+        nextFollowUpAt: a.nextFollowUpAt,
+        createdAt: a.createdAt
+      }))
     };
   }
 
   async updateLeadScoped(tenantId: string, leadId: string, input: UpdateLeadInput) {
+    await ensureLeadPipelineTablesOnce();
     const existing = await prisma.lead.findFirst({
       where: { id: leadId, tenantId },
-      select: { id: true }
+      select: { id: true, status: true, closedAt: true }
     });
     if (!existing) {
       return null;
     }
 
+    const isWinningStatus = input.status === 'WON' || input.status === 'CONVERTED';
+    const isLostStatus = input.status === 'LOST';
+
     const updated = await prisma.lead.update({
       where: { id: leadId },
       data: {
         ...(input.status !== undefined ? { status: input.status } : {}),
+        ...(isWinningStatus && !existing.closedAt ? { closedAt: new Date() } : {}),
+        ...(isLostStatus ? { nextFollowUpAt: null } : {}),
         ...(input.aiAutoReply !== undefined ? { aiAutoReply: input.aiAutoReply } : {}),
         ...(input.assignedProfileId !== undefined
           ? { assignedProfileId: input.assignedProfileId }
@@ -552,61 +493,135 @@ export class LeadRepository {
         ...(input.companyName !== undefined ? { companyName: input.companyName } : {}),
         ...(input.city !== undefined ? { city: input.city } : {})
       },
-      select: {
-        id: true,
-        tenantId: true,
-        contactName: true,
-        contactPhone: true,
-        companyName: true,
-        city: true,
-        status: true,
-        aiAutoReply: true,
-        aiSummary: true,
-        lastContactedAt: true,
-        createdAt: true,
-        updatedAt: true,
-        source: {
-          select: {
-            code: true,
-            label: true
-          }
-        },
-        assignedTo: {
-          select: {
-            id: true,
-            fullName: true,
-            avatarUrl: true
-          }
-        }
-      }
+      select: LEAD_LIST_SELECT
     });
 
-    return {
-      id: updated.id,
-      tenantId: updated.tenantId,
-      contactName: updated.contactName,
-      contactPhone: updated.contactPhone,
-      companyName: updated.companyName,
-      city: updated.city,
-      status: updated.status,
-      aiAutoReply: updated.aiAutoReply,
-      aiSummary: updated.aiSummary,
-      lastContactedAt: updated.lastContactedAt,
-      createdAt: updated.createdAt,
-      updatedAt: updated.updatedAt,
-      source: updated.source,
-      assignedProfile: updated.assignedTo
-    };
+    return mapLeadRow(updated);
+  }
+
+  async logCallActivityScoped(params: {
+    tenantId: string;
+    leadId: string;
+    profileId: string;
+    outcome:
+      | 'ANSWERED_INTERESTED'
+      | 'CALL_BACK_LATER'
+      | 'NO_ANSWER'
+      | 'CLOSED_WON'
+      | 'CLOSED_LOST';
+    nextStatus: LeadStatus;
+    notes?: string;
+    nextFollowUpAt?: Date | null;
+    dealAmountPaise?: bigint | null;
+  }) {
+    await ensureLeadPipelineTablesOnce();
+    const existing = await prisma.lead.findFirst({
+      where: { id: params.leadId, tenantId: params.tenantId },
+      select: { id: true, closedAt: true, dealAmountPaise: true }
+    });
+    if (!existing) {
+      return null;
+    }
+
+    const now = new Date();
+    const isWon = params.outcome === 'CLOSED_WON';
+    const isLost = params.outcome === 'CLOSED_LOST';
+    const isQualified = params.outcome === 'ANSWERED_INTERESTED';
+
+    await prisma.$transaction(async (tx) => {
+      await tx.leadActivity.create({
+        data: {
+          tenantId: params.tenantId,
+          leadId: params.leadId,
+          profileId: params.profileId,
+          activityType: 'CALL_LOG',
+          outcome: params.outcome,
+          notes: params.notes ?? null,
+          dealAmountPaise: params.dealAmountPaise ?? null,
+          nextFollowUpAt: params.nextFollowUpAt ?? null
+        }
+      });
+
+      await tx.lead.update({
+        where: { id: params.leadId },
+        data: {
+          status: params.nextStatus,
+          lastOutcome: params.outcome,
+          lastContactedAt: now,
+          ...(params.nextFollowUpAt !== undefined
+            ? { nextFollowUpAt: params.nextFollowUpAt }
+            : {}),
+          ...(isWon || isLost || isQualified ? { nextFollowUpAt: null } : {}),
+          ...(isWon
+            ? {
+                closedAt: existing.closedAt ?? now,
+                ...(params.dealAmountPaise !== undefined && params.dealAmountPaise !== null
+                  ? { dealAmountPaise: params.dealAmountPaise }
+                  : {})
+              }
+            : {}),
+          ...(isLost ? { closedAt: existing.closedAt ?? now } : {})
+        }
+      });
+    });
+
+    return this.findLeadByIdScoped(params.tenantId, params.leadId);
   }
 
   async findMetaOAuthByExternalAccountId(externalAccountId: string) {
-    return prisma.oAuthConnection.findFirst({
+    const directOAuth = await prisma.oAuthConnection.findFirst({
       where: {
         provider: 'META_ADS',
         externalAccountId,
         status: 'CONNECTED'
       }
     });
+    if (directOAuth) {
+      return directOAuth;
+    }
+
+    const metaIntegrations = await prisma.tenantIntegration.findMany({
+      where: {
+        appKey: { in: ['meta_ads', 'facebook_pages', 'facebook-leads'] },
+        status: 'CONNECTED'
+      },
+      select: {
+        id: true,
+        tenantId: true,
+        externalAccountId: true,
+        metadataJson: true
+      }
+    });
+
+    const matched = metaIntegrations.find((row) => {
+      if (row.externalAccountId === externalAccountId) {
+        return true;
+      }
+      if (row.metadataJson && typeof row.metadataJson === 'object' && !Array.isArray(row.metadataJson)) {
+        const meta = row.metadataJson as Record<string, unknown>;
+        if (meta['pageId'] === externalAccountId || meta['page_id'] === externalAccountId) {
+          return true;
+        }
+        if (Array.isArray(meta['pages'])) {
+          return meta['pages'].some(
+            (p) =>
+              p &&
+              typeof p === 'object' &&
+              (p as Record<string, unknown>)['id'] === externalAccountId
+          );
+        }
+      }
+      return false;
+    });
+
+    if (matched) {
+      return {
+        id: matched.id,
+        tenantId: matched.tenantId
+      };
+    }
+
+    return null;
   }
 
   async bulkInsertDiscoveredLeads(
@@ -645,9 +660,23 @@ export class LeadRepository {
       contactPhone: string;
       companyName?: string | null;
       city?: string | null;
+      campaignId?: string | null;
+      metadataJson?: Prisma.InputJsonValue;
+      aiSummary?: string | null;
     }
   ) {
-    return prisma.lead.upsert({
+    await ensureLeadPipelineTablesOnce();
+    const existing = await prisma.lead.findUnique({
+      where: {
+        tenantId_contactPhone: {
+          tenantId,
+          contactPhone: data.contactPhone
+        }
+      },
+      select: { id: true }
+    });
+
+    const lead = await prisma.lead.upsert({
       where: {
         tenantId_contactPhone: {
           tenantId,
@@ -657,7 +686,10 @@ export class LeadRepository {
       update: {
         contactName: data.contactName,
         ...(data.companyName ? { companyName: data.companyName } : {}),
-        ...(data.city ? { city: data.city } : {})
+        ...(data.city ? { city: data.city } : {}),
+        ...(data.campaignId ? { campaignId: data.campaignId } : {}),
+        ...(data.metadataJson ? { metadataJson: data.metadataJson } : {}),
+        ...(data.aiSummary ? { aiSummary: data.aiSummary } : {})
       },
       create: {
         tenantId,
@@ -666,9 +698,29 @@ export class LeadRepository {
         contactPhone: data.contactPhone,
         companyName: data.companyName ?? null,
         city: data.city ?? null,
-        status: 'NEW'
+        campaignId: data.campaignId ?? null,
+        metadataJson: data.metadataJson ?? Prisma.JsonNull,
+        aiSummary: data.aiSummary ?? null,
+        status: 'NEW',
+        aiAutoReply: true
       }
     });
+
+    await prisma.leadActivity.create({
+      data: {
+        tenantId,
+        leadId: lead.id,
+        activityType: 'META_AD_LEAD',
+        notes: data.campaignId
+          ? `Meta Lead Form submitted (Campaign: ${data.campaignId})`
+          : 'Meta Lead Form submitted'
+      }
+    });
+
+    return {
+      lead,
+      isNew: !existing
+    };
   }
 
   async findLeadsForOutreach(tenantId: string, leadIds: string[]) {
