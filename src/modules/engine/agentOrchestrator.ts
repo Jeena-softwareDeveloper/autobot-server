@@ -1675,24 +1675,24 @@ function buildCoreTools(
           });
           if (ruleTrust.allowDirect) {
             const created = await automationEngine.createRule(ctx.tenantId, rulePayload);
-          const ledgerResult = extractExecutionLedgerMetadata({
-            appKey: 'jeenu_automation',
-            actionKey: 'create_rule',
-            inputs: rulePayload,
-            rawResult: created
-          });
-          await savePendingAction({
-            tenantId: ctx.tenantId,
-            profileId: ctx.profileId,
-            appKey: 'jeenu_automation',
-            actionKey: 'create_rule',
-            previewType: 'ACTION_PREVIEW',
-            payload: rulePayload,
-            status: 'EXECUTED',
-            resultJson: ledgerResult
-          }).catch(() => { });
+            const ledgerResult = extractExecutionLedgerMetadata({
+              appKey: 'jeenu_automation',
+              actionKey: 'create_rule',
+              inputs: rulePayload,
+              rawResult: created
+            });
+            await savePendingAction({
+              tenantId: ctx.tenantId,
+              profileId: ctx.profileId,
+              appKey: 'jeenu_automation',
+              actionKey: 'create_rule',
+              previewType: 'ACTION_PREVIEW',
+              payload: rulePayload,
+              status: 'EXECUTED',
+              resultJson: ledgerResult
+            }).catch(() => { });
 
-          return {
+            return {
               summary: `Activated 24/7 automation "${rulePayload.name}" (${rulePayload.triggerAppKey}.${rulePayload.triggerKey} -> ${rulePayload.actionAppKey}.${rulePayload.actionKey}).`,
               requiresApproval: false,
               terminateLoop: true,
