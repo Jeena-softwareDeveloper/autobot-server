@@ -10,6 +10,7 @@ import {
   tenantMemberCache,
   tenantMemberCacheKey
 } from '../../config/cache.js';
+import { logger } from '../../config/logger.js';
 import { prisma } from '../../config/prisma.js';
 import { askDeepSeekJson } from '../../lib/deepseek.js';
 import { AppError } from '../../utils/appError.js';
@@ -24,6 +25,25 @@ import type {
   UpdateBotConfigInput,
   UpdateUpiConfigInput
 } from './tenant.validation.js';
+
+/** Never blocks or fails the caller; workflows import tenant helpers, so load lazily. */
+async function installBusinessBlueprint(tenantId: string): Promise<void> {
+  try {
+    const { blueprintService } = await import('../workflows/blueprint.service.js');
+    await blueprintService.generateAndInstall(tenantId, { personalize: 'background' });
+  } catch (err) {
+    logger.warn({ err, tenantId }, 'Business blueprint install failed');
+  }
+}
+
+async function refreshWorkflowGating(tenantId: string): Promise<void> {
+  try {
+    const { workflowEngine } = await import('../workflows/workflowEngine.js');
+    await workflowEngine.refreshGating(tenantId);
+  } catch (err) {
+    logger.warn({ err, tenantId }, 'Workflow gating refresh failed');
+  }
+}
 
 const polishedBusinessDetailsSchema = z.object({
   polishedText: z.string().trim().min(1).max(2000)
@@ -222,6 +242,7 @@ export class TenantService {
     });
     invalidateTenantCache(tenantId);
     invalidateDashboardSummaryCache(tenantId);
+    void refreshWorkflowGating(tenantId);
 
     return {
       upiId: updated.upiId,
@@ -497,6 +518,17 @@ export class TenantService {
     invalidateTenantCache(saved.id);
     invalidateDashboardSummaryCache(saved.id);
 
+    const businessChanged =
+      nextBusinessName !== undefined ||
+      nextIndustry !== undefined ||
+      input.businessDetails !== undefined ||
+      input.preferredLanguage !== undefined;
+    if (saved.onboardingCompleted && businessChanged) {
+      void installBusinessBlueprint(saved.id);
+    } else if (saved.onboardingCompleted && nextUpiId !== undefined) {
+      void refreshWorkflowGating(saved.id);
+    }
+
     return {
       tenantId: saved.id,
       onboardingStep: saved.onboardingStep,
@@ -656,6 +688,8 @@ export class TenantService {
       preferredLanguage: input.preferredLanguage,
       currencyCode: input.currencyCode
     });
+
+    await installBusinessBlueprint(result.tenant.id);
 
     invalidateProfileCache(profileId);
     invalidateTenantCache(result.tenant.id);

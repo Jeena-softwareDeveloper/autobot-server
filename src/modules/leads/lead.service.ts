@@ -15,6 +15,8 @@ import {
   universalIntegrations
 } from '../engine/universalIntegrations.js';
 import { invalidateDashboardSummaryCache } from '../tenants/tenant.service.js';
+import { workflowEngine } from '../workflows/workflowEngine.js';
+import { emitLeadStatusEvents } from '../workflows/workflowEvents.js';
 import { leadRepository } from './lead.repository.js';
 import { leadFollowUpService } from './leadFollowUp.service.js';
 import {
@@ -69,6 +71,51 @@ export type MetaLeadIngestJob = {
 };
 
 export class LeadService {
+  /**
+   * Hands a brand-new lead to the tenant's lead.created workflow when one is ON;
+   * otherwise keeps the v1 instant outreach + fixed follow-up cadence.
+   */
+  async startNewLeadAutomation(
+    tenantId: string,
+    leadId: string,
+    sourceCode: string,
+    legacy: { reason: string; isMetaInstantGreeting?: boolean }
+  ): Promise<{
+    viaWorkflow: boolean;
+    queuedCount: number;
+    delaySecondsList: number[];
+    whatsappConnected: boolean;
+    skillEnabled: boolean;
+  }> {
+    const data = { source: sourceCode };
+    if (await workflowEngine.hasActiveTrigger(tenantId, 'lead.created', data)) {
+      const [emitted, eligibility] = await Promise.all([
+        workflowEngine.emit(tenantId, 'lead.created', { leadId, data }),
+        leadRepository.resolveOutreachEligibility(tenantId)
+      ]);
+      return {
+        viaWorkflow: true,
+        queuedCount: emitted.started,
+        delaySecondsList: emitted.started > 0 ? [0] : [],
+        whatsappConnected: eligibility.whatsappConnected,
+        skillEnabled: eligibility.skillEnabled
+      };
+    }
+
+    const outreachResult = await this.enqueueAutoOutreachForLeads(
+      tenantId,
+      [leadId],
+      legacy.isMetaInstantGreeting ? { isMetaInstantGreeting: true } : undefined
+    );
+    await leadFollowUpService
+      .scheduleFollowUpCadence(tenantId, leadId, { reason: legacy.reason })
+      .catch((err) => {
+        logger.warn({ err, tenantId, leadId }, 'Failed to schedule follow-up cadence');
+      });
+    await workflowEngine.emit(tenantId, 'lead.created', { leadId, data });
+    return { viaWorkflow: false, ...outreachResult };
+  }
+
   async enqueueAutoOutreachForLeads(
     tenantId: string,
     leadIds: string[],
@@ -223,12 +270,9 @@ export class LeadService {
       };
     }
 
-    const outreachResult = await this.enqueueAutoOutreachForLeads(tenantId, [lead.id]);
-    await leadFollowUpService
-      .scheduleFollowUpCadence(tenantId, lead.id, { reason: 'CAPTURED_NEW_LEAD' })
-      .catch((err) => {
-        logger.warn({ err, tenantId, leadId: lead.id }, 'Failed to schedule follow-up cadence');
-      });
+    const outreachResult = await this.startNewLeadAutomation(tenantId, lead.id, input.source, {
+      reason: 'CAPTURED_NEW_LEAD'
+    });
     invalidateDashboardSummaryCache(tenantId);
 
     return {
@@ -290,12 +334,7 @@ export class LeadService {
     });
 
     if (isNew) {
-      await this.enqueueAutoOutreachForLeads(tenantId, [lead.id]);
-      await leadFollowUpService
-        .scheduleFollowUpCadence(tenantId, lead.id, { reason: 'MANUAL_NEW_LEAD' })
-        .catch((err) => {
-          logger.warn({ err, tenantId, leadId: lead.id }, 'Failed to schedule follow-up cadence');
-        });
+      await this.startNewLeadAutomation(tenantId, lead.id, 'MANUAL', { reason: 'MANUAL_NEW_LEAD' });
       invalidateDashboardSummaryCache(tenantId);
     }
 
@@ -335,6 +374,10 @@ export class LeadService {
       }
     }
 
+    const previousStatus = input.status
+      ? (await leadRepository.findLeadByIdScoped(tenantId, leadId))?.status ?? null
+      : null;
+
     const updated = await leadRepository.updateLeadScoped(tenantId, leadId, input);
     if (!updated) {
       throw AppError.notFound('Lead not found', 'LEAD_NOT_FOUND');
@@ -352,9 +395,18 @@ export class LeadService {
         leadId,
         `STAGE_${input.status}`
       );
-    } else if (input.status === 'FOLLOW_UP') {
+    } else if (
+      input.status === 'FOLLOW_UP' &&
+      !(await workflowEngine.hasActiveTrigger(tenantId, 'lead.created'))
+    ) {
       await leadFollowUpService.scheduleFollowUpCadence(tenantId, leadId, {
         reason: 'OWNER_FOLLOW_UP_STAGE'
+      });
+    }
+
+    if (input.status) {
+      await emitLeadStatusEvents(tenantId, leadId, previousStatus, input.status, {
+        source: 'OWNER_UPDATE'
       });
     }
 
@@ -388,6 +440,8 @@ export class LeadService {
         ? BigInt(Math.round(input.dealAmount * 100))
         : undefined;
 
+    const previousStatus = (await leadRepository.findLeadByIdScoped(tenantId, leadId))?.status ?? null;
+
     const updated = await leadRepository.logCallActivityScoped({
       tenantId,
       leadId,
@@ -403,7 +457,15 @@ export class LeadService {
       throw AppError.notFound('Lead not found', 'LEAD_NOT_FOUND');
     }
 
-    if (nextStatus === 'FOLLOW_UP') {
+    const callData = {
+      outcome: input.outcome,
+      nextFollowUpAt: parsedNextFollowUp?.toISOString() ?? null,
+      dealAmountPaise: dealAmountPaise?.toString() ?? null
+    };
+    const followUpViaWorkflow =
+      nextStatus === 'FOLLOW_UP' && (await workflowEngine.hasActiveTrigger(tenantId, 'call.logged', callData));
+
+    if (nextStatus === 'FOLLOW_UP' && !followUpViaWorkflow) {
       await leadFollowUpService.scheduleFollowUpCadence(tenantId, leadId, {
         startAt: parsedNextFollowUp ?? undefined,
         reason: input.outcome
@@ -415,6 +477,9 @@ export class LeadService {
         input.outcome
       );
     }
+
+    await workflowEngine.emit(tenantId, 'call.logged', { leadId, data: callData });
+    await emitLeadStatusEvents(tenantId, leadId, previousStatus, nextStatus, callData);
 
     invalidateDashboardSummaryCache(tenantId);
     return this.getLeadById(tenantId, leadId);

@@ -176,14 +176,10 @@ export async function processMetaLeadIngestJobs(
       } as Prisma.InputJsonValue
     });
 
-    await leadService.enqueueAutoOutreachForLeads(tenantId, [lead.id], {
+    await leadService.startNewLeadAutomation(tenantId, lead.id, 'meta_ad', {
+      reason: 'META_AD_NEW_LEAD',
       isMetaInstantGreeting: true
     });
-    await leadFollowUpService
-      .scheduleFollowUpCadence(tenantId, lead.id, { reason: 'META_AD_NEW_LEAD' })
-      .catch((err) => {
-        logger.warn({ err, tenantId, leadId: lead.id }, 'Failed to schedule Meta lead follow-up');
-      });
     invalidateDashboardSummaryCache(tenantId);
 
     logger.info({ jobId: job.id, tenantId, leadId: lead.id, campaignId }, 'Meta lead ingested');

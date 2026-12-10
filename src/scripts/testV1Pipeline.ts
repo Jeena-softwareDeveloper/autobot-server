@@ -28,6 +28,7 @@ import {
   leadFollowUpService,
   type FollowUpLeadJob
 } from '../modules/leads/leadFollowUp.service.js';
+import { ensureWorkflowTablesOnce } from '../modules/workflows/workflow.schema.js';
 import { encryptSecret } from '../utils/crypto.js';
 
 const DEFERRED_QUEUES = new Set<string>([
@@ -334,6 +335,7 @@ async function main(): Promise<void> {
   console.log(`v1 revenue pipeline E2E (run ${fx.runId}) — external HTTP mocked, ₹0 spend`);
 
   try {
+    await ensureWorkflowTablesOnce();
     await boss.start();
     bossStarted = true;
     for (const queue of ALL_TOUCHED_QUEUES) {
@@ -594,6 +596,9 @@ async function main(): Promise<void> {
       `\n✅ v1 pipeline PASSED — ${passedChecks} checks, ${sentWhatsApp.length} mocked WhatsApp sends, ` +
         `${blockedRequests.length} other outbound call(s) blocked`
     );
+    if (blockedRequests.length > 0) {
+      console.log('Blocked (non-critical) outbound calls:', [...new Set(blockedRequests)]);
+    }
   } finally {
     restoreQueue?.();
     restoreFetch();

@@ -13,6 +13,7 @@ import {
 import { consumeQuota } from '../admin/quota.service.js';
 import { knowledgeRepository } from '../tenants/knowledge.repository.js';
 import { invalidateDashboardSummaryCache } from '../tenants/tenant.service.js';
+import { workflowEngine } from '../workflows/workflowEngine.js';
 import { billingRepository, type ComputedInvoiceLine } from './billing.repository.js';
 import type {
   CreateInvoiceInput,
@@ -197,6 +198,11 @@ export class BillingService {
     }
 
     invalidateDashboardSummaryCache(tenantId);
+    await workflowEngine.emit(tenantId, 'invoice.created', {
+      invoiceId: invoice.id,
+      leadId: input.leadId ?? null,
+      data: { totalPaise: computed.totalPaise.toString(), dueDate: input.dueDate }
+    });
 
     let dispatchJobId: string | null = null;
     if (input.sendImmediately) {

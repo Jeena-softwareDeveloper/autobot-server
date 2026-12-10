@@ -344,6 +344,7 @@ export class InboxRepository {
     isDuplicate: boolean;
     conversationId: string;
     leadId: string;
+    isNewLead: boolean;
     shouldTriggerAiReply: boolean;
   }> {
     await ensureLeadPipelineTablesOnce();
@@ -362,6 +363,7 @@ export class InboxRepository {
             isDuplicate: true,
             conversationId: existingMessage.conversationId,
             leadId: '',
+            isNewLead: false,
             shouldTriggerAiReply: false
           };
         }
@@ -437,6 +439,7 @@ export class InboxRepository {
           isDuplicate: false,
           conversationId: conversation.id,
           leadId: lead.id,
+          isNewLead: Math.abs(lead.createdAt.getTime() - now.getTime()) < 10_000,
           shouldTriggerAiReply: Boolean(botConfig?.aiCloserEnabled && lead.aiAutoReply)
         };
       });
@@ -449,6 +452,7 @@ export class InboxRepository {
           isDuplicate: true,
           conversationId: '',
           leadId: '',
+          isNewLead: false,
           shouldTriggerAiReply: false
         };
       }

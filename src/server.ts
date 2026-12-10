@@ -4,10 +4,13 @@ import { logger } from './config/logger.js';
 import { pgPool, prisma } from './config/prisma.js';
 import { initQueue, stopQueue } from './config/queue.js';
 import { universalIntegrations } from './modules/engine/universalIntegrations.js';
+import { ensureWorkflowTablesOnce } from './modules/workflows/workflow.schema.js';
 import { registerWorkers } from './workers/registerWorkers.js';
 
 async function start(): Promise<void> {
   await prisma.$connect();
+  // BotConfig.autopilotEnabled is read by every Prisma BotConfig query, so it must exist before serving.
+  await ensureWorkflowTablesOnce();
   const migratedCount = await universalIntegrations.syncLegacyOAuthVault().catch((err) => {
     logger.warn({ err }, 'Legacy OAuth vault sync deferred on startup');
     return 0;

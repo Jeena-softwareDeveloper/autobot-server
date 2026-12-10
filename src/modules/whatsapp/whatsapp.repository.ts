@@ -92,6 +92,9 @@ export class WhatsAppRepository {
     });
 
     invalidateOAuthCache(input.tenantId);
+    await import('../workflows/workflowEngine.js')
+      .then(({ workflowEngine }) => workflowEngine.refreshGating(input.tenantId))
+      .catch(() => undefined);
     return record;
   }
 

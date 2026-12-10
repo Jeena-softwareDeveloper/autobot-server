@@ -12,6 +12,7 @@ import {
   universalIntegrations
 } from '../engine/universalIntegrations.js';
 import { leadFollowUpService } from '../leads/leadFollowUp.service.js';
+import { workflowEngine } from '../workflows/workflowEngine.js';
 import { inboxRepository } from './inbox.repository.js';
 import {
   whatsappWebhookPayloadSchema,
@@ -257,6 +258,16 @@ export class InboxService {
                 'CUSTOMER_REPLIED_WHATSAPP'
               )
               .catch(() => 0);
+            if (persisted.isNewLead) {
+              await workflowEngine.emit(oauth.tenantId, 'lead.created', {
+                leadId: persisted.leadId,
+                data: { source: 'whatsapp_inbound' }
+              });
+            }
+            await workflowEngine.emit(oauth.tenantId, 'whatsapp.inbound', {
+              leadId: persisted.leadId,
+              data: { text: textBody.slice(0, 300) }
+            });
           }
 
           if (persisted.shouldTriggerAiReply) {

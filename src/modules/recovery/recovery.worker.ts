@@ -14,6 +14,7 @@ import {
   extractWhatsAppClientCredentials,
   universalIntegrations
 } from '../engine/universalIntegrations.js';
+import { workflowEngine } from '../workflows/workflowEngine.js';
 import { getIstDateWindow, recoveryRepository } from './recovery.repository.js';
 import {
   RECOVERY_QUEUE_NAMES,
@@ -62,6 +63,7 @@ export async function processDailyRecoverySweepJobs(
 
     for (const config of autoConfigs) {
       const invoices = await recoveryRepository.findEligibleInvoicesForRecovery(config.tenantId);
+      const overdueViaWorkflow = await workflowEngine.hasActiveTrigger(config.tenantId, 'invoice.overdue');
 
       for (const invoice of invoices) {
         const stage = determineReminderStage(
@@ -70,6 +72,9 @@ export async function processDailyRecoverySweepJobs(
           config.reminderDaysBefore
         );
         if (!stage) {
+          continue;
+        }
+        if (overdueViaWorkflow && (stage === 'OVERDUE_1' || stage === 'OVERDUE_2')) {
           continue;
         }
 

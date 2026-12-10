@@ -15,6 +15,7 @@ import { formatTenantSkill } from '../jeenu/skillGenerator.service.js';
 import { leadFollowUpService } from '../leads/leadFollowUp.service.js';
 import { knowledgeRepository } from '../tenants/knowledge.repository.js';
 import { invalidateDashboardSummaryCache } from '../tenants/tenant.service.js';
+import { emitLeadStatusEvents } from '../workflows/workflowEvents.js';
 import { inboxRepository } from './inbox.repository.js';
 import type { AiReplyJob } from './inbox.service.js';
 
@@ -138,6 +139,13 @@ export async function processInboxAiReplyJobs(
       await leadFollowUpService
         .cancelFollowUpsForLead(tenantId, conversation.lead.id, 'LEAD_QUALIFIED')
         .catch(() => 0);
+      const previousStatus = conversation.lead.status;
+      if (!['CONVERTED', 'WON', 'LOST', 'QUALIFIED'].includes(previousStatus)) {
+        await emitLeadStatusEvents(tenantId, conversation.lead.id, previousStatus, 'QUALIFIED', {
+          source: 'AI_CLOSER',
+          confidenceScore: reply.confidenceScore
+        });
+      }
     }
     invalidateDashboardSummaryCache(tenantId);
 

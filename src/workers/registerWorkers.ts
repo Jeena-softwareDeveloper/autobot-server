@@ -47,6 +47,9 @@ import {
   scheduleAutomationPollingSweep
 } from '../modules/engine/automationEngine.js';
 import { jeenuRepository } from '../modules/jeenu/jeenu.repository.js';
+import { AUTOPILOT_QUEUE_NAMES, autopilotService } from '../modules/autopilot/autopilot.service.js';
+import { WORKFLOW_QUEUE_NAMES, type WorkflowStepJob } from '../modules/workflows/workflow.types.js';
+import { workflowEngine } from '../modules/workflows/workflowEngine.js';
 
 const CHAT_HISTORY_PRUNE_QUEUE = 'jeenu.chat.history.prune';
 
@@ -73,7 +76,10 @@ export async function registerWorkers(): Promise<void> {
     RECOVERY_QUEUE_NAMES.SEND_PAYMENT_LINK,
     RECOVERY_QUEUE_NAMES.SEND_RECEIPT,
     AUTOMATION_QUEUE_NAMES.POLL_SWEEP,
-    CHAT_HISTORY_PRUNE_QUEUE
+    CHAT_HISTORY_PRUNE_QUEUE,
+    WORKFLOW_QUEUE_NAMES.STEP,
+    WORKFLOW_QUEUE_NAMES.SCHEDULE_SWEEP,
+    AUTOPILOT_QUEUE_NAMES.SWEEP
   ];
 
   for (const queueName of stageQueues) {
@@ -163,11 +169,31 @@ export async function registerWorkers(): Promise<void> {
           logger.info(res, 'Pruned expired (>2 days) Jeenu chat history');
         }
       }
+    ),
+    registerWorkerPool<WorkflowStepJob>(
+      WORKFLOW_QUEUE_NAMES.STEP,
+      2,
+      { batchSize: 1, pollingIntervalSeconds: 2 },
+      (jobs) => workflowEngine.processStepJobs(jobs)
+    ),
+    registerWorkerPool<Record<string, unknown>>(
+      WORKFLOW_QUEUE_NAMES.SCHEDULE_SWEEP,
+      1,
+      { batchSize: 1, pollingIntervalSeconds: 10 },
+      (jobs) => workflowEngine.processScheduleSweepJobs(jobs)
+    ),
+    registerWorkerPool<Record<string, unknown>>(
+      AUTOPILOT_QUEUE_NAMES.SWEEP,
+      1,
+      { batchSize: 1, pollingIntervalSeconds: 10 },
+      (jobs) => autopilotService.processSweepJobs(jobs)
     )
   ]);
 
   await boss.schedule(RECOVERY_QUEUE_NAMES.DAILY_SWEEP, '30 4 * * *', {}, { tz: 'UTC' });
   await boss.schedule(CHAT_HISTORY_PRUNE_QUEUE, '15 * * * *', {}, { tz: 'UTC' });
+  await boss.schedule(WORKFLOW_QUEUE_NAMES.SCHEDULE_SWEEP, '*/15 * * * *', {}, { tz: 'Asia/Kolkata' });
+  await boss.schedule(AUTOPILOT_QUEUE_NAMES.SWEEP, '7,22,37,52 * * * *', {}, { tz: 'Asia/Kolkata' });
   await scheduleAutomationPollingSweep();
 
   logger.info('Registered pg-boss background workers and daily recovery schedule');

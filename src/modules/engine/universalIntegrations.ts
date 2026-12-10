@@ -1256,6 +1256,10 @@ export class UniversalIntegrationsService {
         invalidateOAuthCache(state.tenantId);
       }
 
+      await import('../workflows/workflowEngine.js')
+        .then(({ workflowEngine }) => workflowEngine.refreshGating(state.tenantId))
+        .catch((err) => logger.warn({ err, tenantId: state.tenantId }, 'Workflow gating refresh failed'));
+
       if (state.legacyProvider) {
         return `${scheme}://oauth/callback?provider=${encodeURIComponent(state.legacyProvider)}&status=connected`;
       }

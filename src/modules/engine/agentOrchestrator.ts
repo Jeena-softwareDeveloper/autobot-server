@@ -14,6 +14,7 @@ import {
 import { AppError } from '../../utils/appError.js';
 import { redactSecretText, withoutSecretKeys } from '../../utils/secretRedaction.js';
 import { formatPaiseToInr } from '../../utils/upi.js';
+import { setSuggestionStatus } from '../autopilot/autopilot.store.js';
 import { billingService } from '../billing/billing.service.js';
 import { jeenuRepository, type JeenuChatContextData } from '../jeenu/jeenu.repository.js';
 import {
@@ -25,6 +26,7 @@ import { leadService } from '../leads/lead.service.js';
 import { recoveryService } from '../recovery/recovery.service.js';
 import { knowledgeRepository } from '../tenants/knowledge.repository.js';
 import { tenantService } from '../tenants/tenant.service.js';
+import { workflowEngine } from '../workflows/workflowEngine.js';
 import { automationEngine } from './automationEngine.js';
 import { runSandboxedAnalysisCode } from './codeModeRunner.js';
 import { getCompiledPieceMeta, type CompiledPropMeta } from './compiledPieceLoader.js';
@@ -2439,6 +2441,18 @@ export class AgentOrchestrator {
         where: { id: pending.id },
         data: { status: 'REJECTED', resolvedAt: new Date() }
       });
+      if (pending.appKey === 'jeenu_workflow') {
+        const rejectPayload =
+          pending.payloadJson && typeof pending.payloadJson === 'object' && !Array.isArray(pending.payloadJson)
+            ? (pending.payloadJson as Record<string, unknown>)
+            : {};
+        await workflowEngine
+          .resolveApproval(params.tenantId, rejectPayload, 'REJECT')
+          .catch((err) => logger.warn({ err, pendingActionId: pending.id }, 'Workflow reject skipped'));
+      }
+      await setSuggestionStatus({ tenantId: params.tenantId, pendingActionId: pending.id }, 'DISMISSED').catch(
+        () => {}
+      );
       return {
         executed: false,
         status: 'REJECTED' as const,
@@ -2484,6 +2498,8 @@ export class AgentOrchestrator {
               ? (payload['actionConfig'] as Record<string, unknown>)
               : {}
         });
+      } else if (pending.appKey === 'jeenu_workflow') {
+        result = await workflowEngine.resolveApproval(params.tenantId, payload, 'APPROVE');
       } else if (pending.appKey.startsWith('mcp:')) {
         const serverId = pending.appKey.slice(4);
         result = await mcpManager.callTenantMcpTool(
@@ -2537,6 +2553,9 @@ export class AgentOrchestrator {
         resolvedAt: new Date()
       }
     });
+    await setSuggestionStatus({ tenantId: params.tenantId, pendingActionId: pending.id }, 'EXECUTED').catch(
+      () => {}
+    );
 
     return {
       executed: true,

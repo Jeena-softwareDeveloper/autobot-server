@@ -264,6 +264,10 @@ model Tenant {
   memoryFacts        TenantMemoryFact[]
   leadActivities     LeadActivity[]
   leadFollowUpJobs   LeadFollowUpJob[]
+  workflows          Workflow[]
+  workflowRuns       WorkflowRun[]
+  blueprint          TenantBlueprint?
+  aiSuggestions      AiSuggestion[]
 
   @@index([ownerProfileId])
   @@index([currentPlanId])
@@ -328,6 +332,7 @@ model BotConfig {
   autoRecoveryEnabled Boolean  @default(false)
   aiSystemTone        String   @default("auto_match")
   reminderDaysBefore  Int      @default(2)
+  autopilotEnabled    Boolean  @default(true)
   updatedByProfileId  String   @db.Uuid
   updatedAt           DateTime @updatedAt
 
@@ -860,4 +865,117 @@ model JeenuChatMessage {
 
   @@index([sessionId, createdAt(sort: Asc)])
   @@index([tenantId, profileId, createdAt(sort: Desc)])
+}
+
+model Workflow {
+  id           String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId     String    @db.Uuid
+  templateKey  String
+  name         String
+  description  String    @db.Text
+  category     String    @default("SALES")
+  status       String    @default("ON")
+  triggerJson  Json
+  nodesJson    Json
+  edgesJson    Json
+  requiredApps String[]  @default([])
+  userDisabled Boolean   @default(false)
+  userEdited   Boolean   @default(false)
+  runCount     Int       @default(0)
+  lastRunAt    DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  tenant Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  runs   WorkflowRun[]
+
+  @@unique([tenantId, templateKey])
+  @@index([tenantId, status])
+}
+
+model WorkflowRun {
+  id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId      String    @db.Uuid
+  workflowId    String    @db.Uuid
+  subjectType   String
+  subjectId     String
+  leadId        String?   @db.Uuid
+  invoiceId     String?   @db.Uuid
+  status        String    @default("RUNNING")
+  currentNodeId String?
+  contextJson   Json      @default("{}")
+  cancelOn      String[]  @default([])
+  waitJobId     String?
+  waitUntil     DateTime?
+  error         String?
+  startedAt     DateTime  @default(now())
+  finishedAt    DateTime?
+  updatedAt     DateTime  @updatedAt
+
+  tenant   Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  workflow Workflow          @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  steps    WorkflowStepRun[]
+
+  @@index([tenantId, workflowId, subjectId])
+  @@index([tenantId, status])
+  @@index([tenantId, leadId, status])
+}
+
+model WorkflowStepRun {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId   String   @db.Uuid
+  runId      String   @db.Uuid
+  nodeId     String
+  nodeType   String
+  status     String
+  outputJson Json?
+  error      String?
+  createdAt  DateTime @default(now())
+
+  run WorkflowRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+
+  @@index([runId, createdAt])
+  @@index([tenantId, createdAt(sort: Desc)])
+}
+
+model TenantBlueprint {
+  id               String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId         String    @unique @db.Uuid
+  fingerprint      String
+  industryKey      String
+  industryLabel    String
+  summary          String    @db.Text
+  kpisJson         Json      @default("[]")
+  appsJson         Json      @default("[]")
+  templateKeys     String[]  @default([])
+  aiPersonalized   Boolean   @default(false)
+  revealedAt       DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+}
+
+model AiSuggestion {
+  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId        String    @db.Uuid
+  kind            String
+  tier            String    @default("INFO")
+  title           String
+  body            String    @db.Text
+  actionsJson     Json      @default("[]")
+  pendingActionId String?   @db.Uuid
+  subjectId       String?
+  chatMessageId   String?   @db.Uuid
+  status          String    @default("NEW")
+  dedupeKey       String
+  snoozeUntil     DateTime?
+  createdAt       DateTime  @default(now())
+  resolvedAt      DateTime?
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, dedupeKey])
+  @@index([tenantId, status, createdAt(sort: Desc)])
+  @@index([pendingActionId])
 }

@@ -40,6 +40,8 @@ import {
   whatsappOAuthRoutes,
   whatsappWebhookRoutes
 } from './modules/whatsapp/whatsapp.routes.js';
+import { autopilotRoutes } from './modules/autopilot/autopilot.routes.js';
+import { blueprintRoutes, workflowRoutes } from './modules/workflows/workflow.routes.js';
 import { sendSuccess, serializeJsonWithBigInt } from './utils/apiResponse.js';
 import { AppError } from './utils/appError.js';
 
@@ -219,6 +221,9 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(jeenuRoutes, { prefix: '/api/v1/jeenu' });
   await app.register(integrationRoutes, { prefix: '/api/v1/integrations' });
   await app.register(automationRoutes, { prefix: '/api/v1/automations' });
+  await app.register(workflowRoutes, { prefix: '/api/v1/workflows' });
+  await app.register(blueprintRoutes, { prefix: '/api/v1/blueprint' });
+  await app.register(autopilotRoutes, { prefix: '/api/v1/autopilot' });
   await app.register(diagnosticsRoutes, { prefix: '/api/v1/diagnostics' });
   await app.register(mcpRoutes, { prefix: '/api/v1/mcp' });
   await app.register(adminIntegrationRoutes, { prefix: '/api/v1/admin/integrations' });

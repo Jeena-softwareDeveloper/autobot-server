@@ -7,6 +7,7 @@ import {
 } from '../../utils/cursorPagination.js';
 import { buildUpiFollowUpMessage, buildUpiPaymentUri } from '../../utils/upi.js';
 import { invalidateDashboardSummaryCache } from '../tenants/tenant.service.js';
+import { workflowEngine } from '../workflows/workflowEngine.js';
 import { recoveryRepository } from './recovery.repository.js';
 import type {
   CreatePaymentLinkInput,
@@ -136,6 +137,10 @@ export class RecoveryService {
       throw AppError.notFound('Invoice not found', 'INVOICE_NOT_FOUND');
     }
     invalidateDashboardSummaryCache(tenantId);
+    await workflowEngine.emit(tenantId, 'invoice.paid', {
+      invoiceId,
+      data: { totalPaise: updated.totalPaise.toString() }
+    });
 
     if (input.sendReceipt !== false) {
       await boss.send(
