@@ -4,6 +4,7 @@ import { tenantGuard } from '../../middlewares/tenantGuard.js';
 import { validateRequest } from '../../middlewares/validateRequest.js';
 import { leadController } from './lead.controller.js';
 import {
+  aiCallBodySchema,
   captureLeadBodySchema,
   createLeadBodySchema,
   discoverLeadsBodySchema,
@@ -97,6 +98,28 @@ export async function leadRoutes(app: FastifyInstance): Promise<void> {
         ]
       },
       leadController.logActivity.bind(leadController)
+    );
+
+    authenticatedApp.post(
+      '/:leadId/ai-call',
+      {
+        config: { rateLimit: { max: 20, timeWindow: '1 minute' } },
+        preHandler: [
+          validateRequest({
+            params: leadIdParamsSchema,
+            body: aiCallBodySchema
+          })
+        ]
+      },
+      leadController.aiCall.bind(leadController)
+    );
+
+    authenticatedApp.get(
+      '/:leadId/ai-calls',
+      {
+        preHandler: [validateRequest({ params: leadIdParamsSchema })]
+      },
+      leadController.listAiCalls.bind(leadController)
     );
 
     authenticatedApp.post(

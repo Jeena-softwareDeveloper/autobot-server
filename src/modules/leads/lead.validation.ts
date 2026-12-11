@@ -87,6 +87,14 @@ export const leadIdParamsSchema = z.object({
   leadId: z.string().uuid()
 });
 
+export const aiCallBodySchema = z
+  .object({
+    objective: z.string().trim().min(3).max(400).optional()
+  })
+  .default({});
+
+export type AiCallInput = z.infer<typeof aiCallBodySchema>;
+
 export const updateLeadBodySchema = z
   .object({
     status: z.nativeEnum(LeadStatus).optional(),

@@ -42,6 +42,7 @@ import {
   whatsappWebhookRoutes
 } from './modules/whatsapp/whatsapp.routes.js';
 import { autopilotRoutes } from './modules/autopilot/autopilot.routes.js';
+import { voiceWebhookRoutes } from './modules/voice/voice.routes.js';
 import { blueprintRoutes, workflowRoutes } from './modules/workflows/workflow.routes.js';
 import { sendSuccess, serializeJsonWithBigInt } from './utils/apiResponse.js';
 import { AppError } from './utils/appError.js';
@@ -248,6 +249,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(planRoutes, { prefix: '/api/v1/plans' });
   await app.register(whatsappOAuthRoutes, { prefix: '/api/v1/oauth/whatsapp' });
   await app.register(whatsappWebhookRoutes, { prefix: '/api/v1/webhooks' });
+  await app.register(voiceWebhookRoutes, { prefix: '/api/v1/webhooks' });
 
   return app;
 }

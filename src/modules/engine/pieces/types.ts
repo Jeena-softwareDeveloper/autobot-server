@@ -59,6 +59,11 @@ export interface EnginePieceDefinition {
   actions: PieceActionDefinition[];
   /** Pre-vault `OAuthConnection` row that older modules still read; kept in sync on connect/disconnect. */
   legacyOAuthProvider?: OAuthProvider;
+  /** 1-tap managed activation with platform keys; throws when the platform cannot serve it. */
+  autoCreate?: (ctx: { tenantId: string; profileId: string }) => Promise<{
+    metadata: Record<string, unknown>;
+    accountLabel: string;
+  }>;
   resolveAccountInfo?: (
     accessToken: string,
     extraMetadata?: Record<string, unknown>

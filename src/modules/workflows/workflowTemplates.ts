@@ -296,6 +296,33 @@ export const WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
     }
   },
   {
+    key: 'common_hot_lead_ai_call',
+    industries: 'all',
+    name: 'Hot lead silent 2h → AI voice call',
+    description:
+      'When a lead turns hot but does not reply on WhatsApp for 2 hours, Jeenu’s AI calls them in Tamil or English (9 AM – 8 PM only) and logs the outcome.',
+    category: 'SALES',
+    requiredApps: ['whatsapp', 'ai_voice_call'],
+    definition: {
+      trigger: { type: 'event', event: 'lead.status_changed', filter: { statusIn: ['HOT'] } },
+      nodes: [
+        wait('wait2h', 'Wait 2h', { hours: 2, cancelOn: LEAD_WAIT_CANCEL }),
+        {
+          id: 'ai_call',
+          type: 'ai_call',
+          label: 'AI voice call',
+          params: {
+            objective:
+              '{{lead.name}} showed strong interest on WhatsApp but went quiet. Answer their questions, confirm what they need and book the next step.',
+            stopIfReplied: true,
+            stopIfLeadStatusIn: STOP_AFTER_SALE
+          }
+        }
+      ],
+      edges: chain('wait2h', 'ai_call')
+    }
+  },
+  {
     key: 'common_daily_briefing',
     industries: 'all',
     name: '9 AM business briefing',

@@ -28,6 +28,10 @@ import {
   leadFollowUpService,
   type FollowUpLeadJob
 } from '../modules/leads/leadFollowUp.service.js';
+import { voiceTransport, type VoiceHttpRequest } from '../modules/voice/voiceCall.providers.js';
+import { ensureVoiceTablesOnce } from '../modules/voice/voiceCall.schema.js';
+import { voiceCallService } from '../modules/voice/voiceCall.service.js';
+import { istAt, workflowClock } from '../modules/workflows/istTime.js';
 import { ensureWorkflowTablesOnce } from '../modules/workflows/workflow.schema.js';
 import { encryptSecret } from '../utils/crypto.js';
 
@@ -325,6 +329,154 @@ async function cleanup(ids: { profileId: string; tenantId: string } | null): Pro
   }
 }
 
+/**
+ * AI voice call: mocked Bolna dispatch built from the tenant AI profile, then the completion
+ * webhook moves the lead to QUALIFIED / LOST with summary + transcript on the timeline.
+ */
+async function runAiVoiceCallChecks(fx: Fixture, tenantId: string, profileId: string): Promise<void> {
+  section('9. AI voice call (Tamil / English) — mocked provider');
+  await ensureVoiceTablesOnce();
+  await prisma.tenant.update({
+    where: { id: tenantId },
+    data: {
+      productsOrServices: 'Smartphones, LED TVs and home appliances with EMI',
+      customerLanguages: ['Tamil', 'English'],
+      brandTone: 'friendly'
+    }
+  });
+  await prisma.tenantIntegration.create({
+    data: {
+      tenantId,
+      connectedByProfileId: profileId,
+      appKey: 'ai_voice_call',
+      externalAccountId: 'ai_voice_call',
+      accountLabel: 'Test Bolna',
+      apiKeyEncrypted: encryptSecret(`test-bolna-key-${fx.runId}`),
+      metadataJson: { mode: 'BYOK', provider: 'BOLNA', agentId: `test-agent-${fx.runId}` },
+      status: 'CONNECTED'
+    }
+  });
+
+  const [interested, notInterested] = await Promise.all([
+    prisma.lead.create({
+      data: {
+        tenantId,
+        sourceId: (await prisma.lead.findFirstOrThrow({ where: { tenantId }, select: { sourceId: true } })).sourceId,
+        contactName: 'Karthik Raja',
+        contactPhone: `+9198${fx.runId.replace(/\D/g, '').padEnd(8, '1').slice(0, 8)}`,
+        status: 'HOT'
+      }
+    }),
+    prisma.lead.create({
+      data: {
+        tenantId,
+        sourceId: (await prisma.lead.findFirstOrThrow({ where: { tenantId }, select: { sourceId: true } })).sourceId,
+        contactName: 'Meena S',
+        contactPhone: `+9197${fx.runId.replace(/\D/g, '').padEnd(8, '2').slice(0, 8)}`,
+        status: 'FOLLOW_UP'
+      }
+    })
+  ]);
+
+  const dispatched: VoiceHttpRequest[] = [];
+  const realSend = voiceTransport.send;
+  const realNow = workflowClock.now;
+  workflowClock.now = () => istAt(new Date(), 11);
+  voiceTransport.send = async (request) => {
+    dispatched.push(request);
+    return { status: 200, json: { status: 'queued', execution_id: `exec-${fx.runId}-${dispatched.length}` } };
+  };
+
+  try {
+    const otherTenant = crypto.randomUUID();
+    const crossTenant = await voiceCallService
+      .dispatchAiLeadCall({ tenantId: otherTenant, leadId: interested.id })
+      .then(() => 'DISPATCHED')
+      .catch((err: { code?: string }) => err.code ?? 'ERROR');
+    check(crossTenant === 'LEAD_NOT_FOUND', 'Another tenant cannot AI-call this lead', crossTenant);
+    check(dispatched.length === 0, 'No provider request for a cross-tenant call', dispatched.length);
+
+    const first = await voiceCallService.dispatchAiLeadCall({ tenantId, leadId: interested.id });
+    check(first.status === 'INITIATED' && Boolean(first.providerCallId), 'Dispatch stores INITIATED with providerCallId', first);
+    check(first.languageStyle === 'TANGLISH', 'Tamil + English profile -> Tanglish call', first.languageStyle);
+    const body = JSON.parse(dispatched[0]!.body) as Record<string, unknown>;
+    const userData = body['user_data'] as Record<string, string>;
+    check(body['agent_id'] === `test-agent-${fx.runId}`, 'Bolna payload uses the tenant agent id', body['agent_id']);
+    check(body['recipient_phone_number'] === interested.contactPhone, 'Bolna payload dials the lead phone', body['recipient_phone_number']);
+    check(userData['business_name']?.includes(fx.runId), 'Call context carries the business name', userData['business_name']);
+    check(userData['call_context']?.includes('Smartphones, LED TVs'), 'Call context carries productsOrServices', null);
+    check(dispatched[0]!.headers['Authorization'] === `Bearer test-bolna-key-${fx.runId}`, 'BYOK key decrypted for the request', null);
+
+    const inProgress = await voiceCallService
+      .dispatchAiLeadCall({ tenantId, leadId: interested.id })
+      .then(() => 'DISPATCHED')
+      .catch((err: { code?: string }) => err.code ?? 'ERROR');
+    check(inProgress === 'AI_CALL_IN_PROGRESS', 'Second call blocked while the first is ringing', inProgress);
+
+    const tokenRow = await pgPool.query<{ webhookToken: string }>(
+      `SELECT "webhookToken" FROM "AiVoiceCall" WHERE "id" = $1`,
+      [first.callId]
+    );
+    const token = tokenRow.rows[0]!.webhookToken;
+
+    const forged = await voiceCallService
+      .handleCallWebhook({ providerCallId: first.providerCallId, outcome: 'NOT_INTERESTED' }, 'wrong-token')
+      .then(() => 'ACCEPTED')
+      .catch((err: { code?: string }) => err.code ?? 'ERROR');
+    check(forged === 'VOICE_WEBHOOK_UNAUTHORIZED', 'Webhook with a wrong token is rejected', forged);
+
+    const done = await voiceCallService.handleCallWebhook(
+      {
+        providerCallId: first.providerCallId,
+        durationSec: 94,
+        outcome: 'INTERESTED',
+        summary: 'Wants a 55-inch LED TV on EMI, will visit the store Saturday.',
+        transcript: 'Agent: Vanakkam Karthik!\nCustomer: Haan, TV EMI la venum.'
+      },
+      token
+    );
+    check(done.outcome === 'INTERESTED' && done.leadStatus === 'QUALIFIED', 'INTERESTED -> lead QUALIFIED', done);
+    check(
+      JSON.stringify(done.invalidateScreens) === JSON.stringify(['LEADS', 'LIVE_ACTIVITIES']),
+      'Webhook returns invalidateScreens LEADS + LIVE_ACTIVITIES',
+      done.invalidateScreens
+    );
+    const qualified = await prisma.lead.findUniqueOrThrow({ where: { id: interested.id } });
+    check(qualified.status === 'QUALIFIED' && qualified.aiSummary?.includes('55-inch'), 'Lead status + AI summary updated', qualified.status);
+    const activity = await prisma.leadActivity.findFirst({
+      where: { tenantId, leadId: interested.id, activityType: 'AI_CALL', outcome: 'INTERESTED' }
+    });
+    check(activity?.notes?.includes('Transcript:') && activity.notes.includes('TV EMI'), 'Summary + transcript saved to lead activity', activity?.notes);
+
+    const replay = await voiceCallService.handleCallWebhook({ providerCallId: first.providerCallId, outcome: 'INTERESTED' }, token);
+    check(replay.duplicate === true, 'Replayed webhook is idempotent', replay);
+
+    await leadFollowUpService.scheduleFollowUpCadence(tenantId, notInterested.id, { reason: 'AI_CALL_TEST' });
+    const second = await voiceCallService.dispatchAiLeadCall({ tenantId, leadId: notInterested.id });
+    const secondToken = (
+      await pgPool.query<{ webhookToken: string }>(`SELECT "webhookToken" FROM "AiVoiceCall" WHERE "id" = $1`, [second.callId])
+    ).rows[0]!.webhookToken;
+    const lost = await voiceCallService.handleCallWebhook(
+      { execution_id: second.providerCallId, status: 'completed', extracted_data: { outcome: 'not interested' }, summary: 'Already bought elsewhere.' },
+      secondToken
+    );
+    check(lost.leadStatus === 'LOST', 'NOT_INTERESTED (Bolna payload) -> lead LOST', lost);
+    const pendingAfterLost = await prisma.leadFollowUpJob.count({
+      where: { tenantId, leadId: notInterested.id, status: 'SCHEDULED' }
+    });
+    check(pendingAfterLost === 0, 'Pending follow-ups cancelled for a not-interested lead', pendingAfterLost);
+
+    const listed = await leadService.listLeads(tenantId, { limit: 20 });
+    const listedLead = listed.items.find((item) => item.id === interested.id);
+    check(listedLead?.latestAiCall?.outcome === 'INTERESTED', 'Lead list exposes the latest AI call', listedLead?.latestAiCall);
+    const foreign = await voiceCallService.listCallsForLead(crypto.randomUUID(), interested.id);
+    check(foreign.length === 0, 'AI call history is tenant-scoped', foreign.length);
+  } finally {
+    voiceTransport.send = realSend;
+    workflowClock.now = realNow;
+  }
+}
+
 async function main(): Promise<void> {
   const fx = buildFixture();
   const restoreFetch = installFetchMock(fx);
@@ -591,6 +743,8 @@ async function main(): Promise<void> {
       '"Sales Closed Today" list returns the won lead',
       closedToday.items.map((item) => item.id)
     );
+
+    await runAiVoiceCallChecks(fx, tenantId, profileId);
 
     console.log(
       `\n✅ v1 pipeline PASSED — ${passedChecks} checks, ${sentWhatsApp.length} mocked WhatsApp sends, ` +

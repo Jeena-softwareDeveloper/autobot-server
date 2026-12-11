@@ -102,6 +102,11 @@ function describeNode(node: WorkflowNode): { id: string; type: string; label: st
     case 'app_action':
       detail = `${String(params['appKey'] ?? '')} action`;
       break;
+    case 'ai_call':
+      detail = params['objective']
+        ? `AI voice call · ${String(params['objective']).slice(0, 60)}`
+        : 'AI voice call in Tamil / English (9 AM – 8 PM)';
+      break;
   }
   return {
     id: node.id,

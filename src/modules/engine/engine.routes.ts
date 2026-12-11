@@ -208,6 +208,24 @@ export async function integrationRoutes(app: FastifyInstance): Promise<void> {
     );
 
     authed.post(
+      '/:appKey/auto-create',
+      {
+        preHandler: [validateRequest({ params: appKeyParamsSchema })]
+      },
+      async (request, reply) => {
+        const tenantId = request.tenant?.tenantId;
+        const profileId = request.auth?.profileId;
+        if (!tenantId || !profileId) {
+          throw AppError.forbidden('Tenant context required', 'TENANT_CONTEXT_REQUIRED');
+        }
+        const params = request.params as z.infer<typeof appKeyParamsSchema>;
+        const result = await universalIntegrations.autoCreateApp(tenantId, profileId, params.appKey);
+        invalidateAppLiveDashboardCache(tenantId, result.appKey);
+        return sendSuccess(reply, result, 200);
+      }
+    );
+
+    authed.post(
       '/:appKey/actions/:actionKey',
       {
         preHandler: [

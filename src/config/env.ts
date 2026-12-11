@@ -52,7 +52,21 @@ const envSchema = z.object({
     .optional(),
   SUPER_ADMIN_NAME: z.string().trim().min(1).max(120).optional(),
   DEV_FIXED_OTP: z.string().regex(/^\d{6}$/).optional(),
-  CORS_ALLOWED_ORIGINS: z.string().trim().optional()
+  CORS_ALLOWED_ORIGINS: z.string().trim().optional(),
+  VOICE_PROVIDER: z.enum(['bolna', 'sarvam_exotel']).optional(),
+  VOICE_WEBHOOK_SECRET: z.string().trim().min(16).optional(),
+  BOLNA_API_KEY: z.string().trim().min(1).optional(),
+  BOLNA_AGENT_ID: z.string().trim().min(1).optional(),
+  BOLNA_FROM_NUMBER: z.string().trim().min(1).optional(),
+  BOLNA_API_BASE_URL: z.string().url().default('https://api.bolna.ai'),
+  SARVAM_API_KEY: z.string().trim().min(1).optional(),
+  EXOTEL_API_KEY: z.string().trim().min(1).optional(),
+  EXOTEL_TOKEN: z.string().trim().min(1).optional(),
+  EXOTEL_SID: z.string().trim().min(1).optional(),
+  EXOTEL_EXOPHONE: z.string().trim().min(1).optional(),
+  EXOTEL_SUBDOMAIN: z.string().trim().min(1).default('api.exotel.com'),
+  /** Exotel call-flow (applet) that hands the call to the Sarvam voice agent. */
+  EXOTEL_VOICEBOT_APP_ID: z.string().trim().min(1).optional()
 });
 
 const parsed = envSchema.safeParse(process.env);

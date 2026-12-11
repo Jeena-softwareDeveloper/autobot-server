@@ -15,6 +15,7 @@ import {
   universalIntegrations
 } from '../engine/universalIntegrations.js';
 import { invalidateDashboardSummaryCache } from '../tenants/tenant.service.js';
+import { voiceCallService, type AiVoiceCallRecord } from '../voice/voiceCall.service.js';
 import { workflowEngine } from '../workflows/workflowEngine.js';
 import { emitLeadStatusEvents } from '../workflows/workflowEvents.js';
 import { leadRepository } from './lead.repository.js';
@@ -352,7 +353,9 @@ export class LeadService {
       sourceCode: query.sourceCode,
       search: query.search
     });
-    return buildCursorPage(rows, pagination.limit);
+    const latestCalls = await this.latestAiCallsSafe(tenantId, rows.map((row) => row.id));
+    const withCalls = rows.map((row) => ({ ...row, latestAiCall: latestCalls.get(row.id) ?? null }));
+    return buildCursorPage(withCalls, pagination.limit);
   }
 
   async getLeadById(tenantId: string, leadId: string) {
@@ -360,7 +363,17 @@ export class LeadService {
     if (!lead) {
       throw AppError.notFound('Lead not found', 'LEAD_NOT_FOUND');
     }
-    return lead;
+    const latestCalls = await this.latestAiCallsSafe(tenantId, [leadId]);
+    return { ...lead, latestAiCall: latestCalls.get(leadId) ?? null };
+  }
+
+  private async latestAiCallsSafe(tenantId: string, leadIds: string[]) {
+    try {
+      return await voiceCallService.latestCallsForLeads(tenantId, leadIds);
+    } catch (err) {
+      logger.warn({ err, tenantId }, 'Latest AI call lookup failed');
+      return new Map<string, AiVoiceCallRecord>();
+    }
   }
 
   async updateLead(tenantId: string, leadId: string, input: UpdateLeadInput) {

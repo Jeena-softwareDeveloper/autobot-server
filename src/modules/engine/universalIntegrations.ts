@@ -908,6 +908,7 @@ export class UniversalIntegrationsService {
         suggestionRank: suggestedRank ?? null,
         isCore: resolved.kind === 'curated',
         tagline: resolved.kind === 'curated' ? resolved.piece.tagline ?? null : null,
+        supportsAutoCreate: resolved.kind === 'curated' && Boolean(resolved.piece.autoCreate),
         connected,
         skillEnabled,
         externalAccountId,
@@ -918,6 +919,25 @@ export class UniversalIntegrationsService {
         updatedAt
       };
     });
+  }
+
+  /** 1-tap managed activation for curated pieces that can run on platform keys. */
+  async autoCreateApp(
+    tenantId: string,
+    profileId: string,
+    appKey: string
+  ): Promise<{ mode: 'CONNECTED'; appKey: string; connected: true; accountLabel: string; managed: true }> {
+    const resolved = this.resolvePiece(appKey);
+    if (!resolved || resolved.kind !== 'curated' || !resolved.piece.autoCreate) {
+      throw AppError.badRequest(`${appKey} does not support managed activation`, 'AUTO_CREATE_UNSUPPORTED');
+    }
+    const { metadata, accountLabel } = await resolved.piece.autoCreate({ tenantId, profileId });
+    await this.connectApp(tenantId, profileId, resolved.piece.appKey, { metadata });
+    await prisma.tenantIntegration.update({
+      where: { tenantId_appKey: { tenantId, appKey: resolved.piece.appKey } },
+      data: { accountLabel, apiKeyEncrypted: null }
+    });
+    return { mode: 'CONNECTED', appKey: resolved.piece.appKey, connected: true, accountLabel, managed: true };
   }
 
   async connectApp(

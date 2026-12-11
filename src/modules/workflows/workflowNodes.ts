@@ -21,6 +21,7 @@ import { tierForAction } from '../autopilot/autonomyPolicy.js';
 import { postAutopilotCard, type AutopilotCardAction } from '../autopilot/autopilot.store.js';
 import { buildDailyBriefing } from '../autopilot/briefing.js';
 import { executeUnifiedAction } from '../engine/unifiedExecutor.js';
+import { AI_CALL_WINDOW_IST } from '../voice/voiceCall.context.js';
 import {
   extractWhatsAppClientCredentials,
   universalIntegrations
@@ -40,6 +41,8 @@ import {
   type WaitParams,
   type WorkflowNode
 } from './workflow.types.js';
+
+const AI_CALL_CLOSED_STATUSES = ['WON', 'CONVERTED', 'LOST'];
 
 export const WORKFLOW_DELIVERY_STATUS = 'WORKFLOW_SENT';
 export const MAX_WORKFLOW_MESSAGES_PER_LEAD_PER_DAY = 3;
@@ -354,7 +357,7 @@ async function checkSendGuards(
   ctx: RunContext,
   node: WorkflowNode,
   now: Date,
-  options: { ignoreQuietHours?: boolean } = {}
+  options: { ignoreQuietHours?: boolean; ignoreDailyCap?: boolean } = {}
 ): Promise<NodeOutcome | null> {
   if (!ctx.lead) {
     return { kind: 'stop', status: 'CANCELLED', reason: 'LEAD_MISSING' };
@@ -373,6 +376,9 @@ async function checkSendGuards(
   }
   if (!options.ignoreQuietHours && isIstQuietHours(now)) {
     return { kind: 'defer', until: nextIstHour(now, 8), reason: 'QUIET_HOURS' };
+  }
+  if (options.ignoreDailyCap) {
+    return null;
   }
   const sentToday = await prisma.message.count({
     where: {
@@ -765,6 +771,47 @@ export async function executeWorkflowNode(
         source: 'WORKFLOW'
       });
       return { kind: 'next', output: { appKey, actionKey, ok: true, keys: Object.keys(result).slice(0, 10) } };
+    }
+
+    case 'ai_call': {
+      const guard = await checkSendGuards(ctx, node, now, { ignoreQuietHours: true, ignoreDailyCap: true });
+      if (guard) return guard;
+      const lead = ctx.lead!;
+      if (AI_CALL_CLOSED_STATUSES.includes(lead.status)) {
+        return { kind: 'stop', status: 'COMPLETED', reason: `LEAD_STATUS_${lead.status}` };
+      }
+      if (isIstQuietHours(now, AI_CALL_WINDOW_IST.endHour, AI_CALL_WINDOW_IST.startHour)) {
+        return { kind: 'defer', until: nextIstHour(now, AI_CALL_WINDOW_IST.startHour), reason: 'CALLING_HOURS' };
+      }
+      const objective = params['objective'] ? interpolate(String(params['objective']), vars) : undefined;
+      if (params['requireApproval'] === true && !options.approved) {
+        return requestOwnerApproval(
+          ctx,
+          node,
+          `AI call ${firstName(lead.contactName) || lead.contactName} now${objective ? ` — ${objective}` : ''}?`,
+          { leadId: lead.id, objective: objective ?? null }
+        );
+      }
+      try {
+        const result = await executeUnifiedAction({
+          tenantId: ctx.tenant.id,
+          appKey: 'ai_voice_call',
+          actionKey: 'call_lead',
+          rawProps: { leadId: lead.id, ...(objective ? { objective } : {}), source: 'WORKFLOW' },
+          source: 'WORKFLOW'
+        });
+        return {
+          kind: 'next',
+          output: { callId: result['callId'] ?? null, providerCallId: result['providerCallId'] ?? null }
+        };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        if (/already in progress/i.test(message)) {
+          return { kind: 'next', skipped: true, output: { reason: 'AI_CALL_IN_PROGRESS' } };
+        }
+        logger.warn({ err, runId: ctx.runId, leadId: lead.id }, 'Workflow AI call failed');
+        return { kind: 'stop', status: 'FAILED', reason: `AI_CALL_FAILED: ${message.slice(0, 160)}` };
+      }
     }
 
     default:

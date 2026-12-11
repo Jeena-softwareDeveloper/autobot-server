@@ -1,8 +1,10 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { sendSuccess } from '../../utils/apiResponse.js';
 import { AppError } from '../../utils/appError.js';
+import { voiceCallService } from '../voice/voiceCall.service.js';
 import { leadService } from './lead.service.js';
 import type {
+  AiCallInput,
   CaptureLeadInput,
   CreateLeadInput,
   DiscoverLeadsInput,
@@ -87,6 +89,32 @@ export class LeadController {
     const body = request.body as LogLeadActivityInput;
     const result = await leadService.logLeadActivity(tenantId, profileId, params.leadId, body);
     return sendSuccess(reply, result, 200);
+  }
+
+  async aiCall(request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply> {
+    const tenantId = request.tenant?.tenantId;
+    if (!tenantId) {
+      throw AppError.forbidden('Tenant context required', 'TENANT_CONTEXT_REQUIRED');
+    }
+    const params = request.params as LeadIdParams;
+    const body = (request.body ?? {}) as AiCallInput;
+    const result = await voiceCallService.dispatchAiLeadCall({
+      tenantId,
+      leadId: params.leadId,
+      customObjective: body.objective ?? null,
+      source: 'DASHBOARD'
+    });
+    return sendSuccess(reply, result, 202);
+  }
+
+  async listAiCalls(request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply> {
+    const tenantId = request.tenant?.tenantId;
+    if (!tenantId) {
+      throw AppError.forbidden('Tenant context required', 'TENANT_CONTEXT_REQUIRED');
+    }
+    const params = request.params as LeadIdParams;
+    const calls = await voiceCallService.listCallsForLead(tenantId, params.leadId, 10);
+    return sendSuccess(reply, { calls }, 200);
   }
 
   async outreach(request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply> {

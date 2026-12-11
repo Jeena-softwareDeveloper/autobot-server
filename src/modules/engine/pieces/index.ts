@@ -1,9 +1,11 @@
 import { metaAdsPiece, whatsappPiece } from './meta.pieces.js';
 import type { EnginePieceDefinition } from './types.js';
+import { aiVoiceCallPiece } from './voice.pieces.js';
 
 export const ALL_ENGINE_PIECES: EnginePieceDefinition[] = [
   metaAdsPiece,
-  whatsappPiece
+  whatsappPiece,
+  aiVoiceCallPiece
 ];
 
 export const PIECE_REGISTRY = new Map<string, EnginePieceDefinition>(

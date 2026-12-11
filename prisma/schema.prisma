@@ -274,6 +274,7 @@ model Tenant {
   memoryFacts        TenantMemoryFact[]
   leadActivities     LeadActivity[]
   leadFollowUpJobs   LeadFollowUpJob[]
+  aiVoiceCalls       AiVoiceCall[]
   workflows          Workflow[]
   workflowRuns       WorkflowRun[]
   blueprint          TenantBlueprint?
@@ -449,6 +450,7 @@ model Lead {
   invoices     Invoice[]
   activities   LeadActivity[]
   followUpJobs LeadFollowUpJob[]
+  aiVoiceCalls AiVoiceCall[]
 
   @@unique([tenantId, contactPhone])
   @@index([tenantId, status, createdAt(sort: Desc)])
@@ -491,6 +493,39 @@ model LeadFollowUpJob {
 
   @@index([tenantId, leadId, status])
   @@index([bossJobId])
+}
+
+/// Outbound Tamil / English AI sales call (Bolna or Sarvam + Exotel).
+model AiVoiceCall {
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId       String    @db.Uuid
+  leadId         String    @db.Uuid
+  provider       String
+  mode           String
+  providerCallId String?
+  status         String    @default("INITIATED")
+  outcome        String?
+  source         String    @default("DASHBOARD")
+  toPhone        String
+  languageCode   String
+  objective      String?
+  contextJson    Json?
+  durationSec    Int?
+  summary        String?
+  transcript     String?
+  recordingUrl   String?
+  errorMessage   String?
+  webhookToken   String
+  createdAt      DateTime  @default(now())
+  completedAt    DateTime?
+  updatedAt      DateTime  @default(now()) @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  lead   Lead   @relation(fields: [leadId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerCallId])
+  @@index([tenantId, leadId, createdAt(sort: Desc)])
+  @@index([tenantId, createdAt(sort: Desc)])
 }
 
 model Conversation {

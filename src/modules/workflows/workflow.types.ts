@@ -55,7 +55,8 @@ export type WorkflowNodeType =
   | 'create_task'
   | 'notify_owner'
   | 'broadcast_whatsapp'
-  | 'app_action';
+  | 'app_action'
+  | 'ai_call';
 
 export interface WaitParams {
   minutes?: number;
