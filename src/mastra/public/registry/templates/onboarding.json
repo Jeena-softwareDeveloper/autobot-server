@@ -1,0 +1,114 @@
+{
+  "guidedQuestions": {
+    "workflowKey": "business_onboarding",
+    "title": "Let's set up your business",
+    "subtitle": "Jeenu uses this to build your AI sales assistant, follow-ups and ads.",
+    "submitLabel": "Build my setup",
+    "questions": [
+      { "id": "businessCategory", "label": "Business type", "type": "choice", "required": true, "allowCustom": true, "options": [
+        { "label": "Retail / Kirana", "value": "Retail / Kirana" },
+        { "label": "Wholesale & Trading", "value": "Wholesale & Trading" },
+        { "label": "Finance & Loans", "value": "Finance & Loan Services" },
+        { "label": "Services / Agency", "value": "Services" },
+        { "label": "Real Estate", "value": "Real Estate" },
+        { "label": "Education / Coaching", "value": "Education" }
+      ] },
+      { "id": "productsOrServices", "label": "What do you sell?", "type": "text", "required": true, "placeholder": "e.g. cement, paints, plumbing items" },
+      { "id": "city", "label": "City / service area", "type": "text", "required": true, "placeholder": "e.g. Coimbatore" },
+      { "id": "customerLanguages", "label": "Customer languages", "type": "multi_choice", "required": true, "options": [
+        { "label": "Tamil", "value": "ta" },
+        { "label": "English", "value": "en" },
+        { "label": "Tanglish", "value": "ta-en" },
+        { "label": "Hindi", "value": "hi" }
+      ] },
+      { "id": "primaryGoal", "label": "Main goal", "type": "choice", "required": true, "options": [
+        { "label": "Get more leads", "value": "MORE_LEADS" },
+        { "label": "Close more sales", "value": "CLOSE_SALES" },
+        { "label": "Collect payments faster", "value": "COLLECT_PAYMENTS" },
+        { "label": "Bring customers back", "value": "REPEAT_CUSTOMERS" }
+      ] },
+      { "id": "priceRange", "label": "Typical price range", "type": "text", "required": false, "placeholder": "e.g. ₹500 – ₹20,000" },
+      { "id": "workingHours", "label": "Working hours", "type": "text", "required": false, "defaultValue": "9 AM – 8 PM, Mon–Sat" }
+    ]
+  },
+  "primaryGoalLabels": {
+    "MORE_LEADS": "Get more leads",
+    "CLOSE_SALES": "Close more sales",
+    "COLLECT_PAYMENTS": "Collect payments faster",
+    "REPEAT_CUSTOMERS": "Bring customers back",
+    "WHATSAPP_CLOSING": "Close more sales on WhatsApp",
+    "PAYMENT_RECOVERY": "Collect payments faster",
+    "REPEAT_ORDERS": "Bring customers back"
+  },
+  "industries": [
+    {
+      "key": "finance",
+      "label": "Finance & Loans",
+      "keywords": ["finance", "loan", "fincorp", "nbfc", "emi", "credit", "insurance", "chit"],
+      "templatePrefixes": ["common", "finance"],
+      "kpis": ["Loan enquiries", "Documents collected", "EMI collected on time"],
+      "quickActions": [
+        { "key": "due_list", "label": "Due list today", "prompt": "Show today's EMI due list and remind those who haven't paid.", "iconKind": "dot" },
+        { "key": "new_lead", "label": "Add loan enquiry", "prompt": "Add a new loan enquiry lead and tell me the next step.", "iconKind": "spark" },
+        { "key": "meta_ad", "label": "Run a loan ad", "prompt": "Create a Meta ad for loan enquiries in my city", "iconKind": "ads" }
+      ]
+    },
+    {
+      "key": "retail",
+      "label": "Retail & Trading",
+      "keywords": ["retail", "kirana", "store", "shop", "grocery", "wholesale", "trading", "hardware", "farm", "organic", "supermarket", "mart"],
+      "templatePrefixes": ["common", "retail"],
+      "kpis": ["New enquiries", "Repeat customers", "Weekend offer replies"],
+      "quickActions": [
+        { "key": "meta_ad", "label": "Run a local ad", "prompt": "Create a Meta ad for my shop in my city", "iconKind": "ads" },
+        { "key": "hot_leads", "label": "Hot leads", "prompt": "Show my hot leads and AI call them", "iconKind": "dot" },
+        { "key": "offer", "label": "Weekend offer", "prompt": "Send a weekend WhatsApp offer to my recent customers", "iconKind": "spark" }
+      ]
+    },
+    {
+      "key": "common",
+      "label": "Local Business",
+      "default": true,
+      "keywords": [],
+      "templatePrefixes": ["common"],
+      "kpis": ["New leads", "Replies within 5 minutes", "Deals won"],
+      "quickActions": [
+        { "key": "meta_ad", "label": "Get more leads", "prompt": "Create a Meta ad campaign for my business", "iconKind": "ads" },
+        { "key": "hot_leads", "label": "Hot leads", "prompt": "Show my hot leads and AI call them", "iconKind": "dot" },
+        { "key": "followups", "label": "Follow-ups", "prompt": "Show my scheduled follow-ups", "iconKind": "spark" }
+      ]
+    }
+  ],
+  "persona": {
+    "name": "Jeenu",
+    "role": "Sales assistant for {{business.name}}",
+    "intro": "Vanakkam! I'm Jeenu from {{business.name}}. How can I help you today?",
+    "tone": "Warm, short and helpful",
+    "doList": ["Reply within the business hours promise", "Ask one question at a time", "Share prices only from the business profile"],
+    "dontList": ["Never promise discounts the owner didn't approve", "Never share other customers' details", "Never argue — offer a call instead"]
+  },
+  "qualification": {
+    "hot": ["Asks for price, availability or delivery date", "Wants to buy this week", "Shares location or quantity"],
+    "warm": ["Asks general questions", "Comparing options", "Buying within a month"],
+    "cold": ["Just browsing", "No reply after 3 follow-ups", "Outside service area"]
+  },
+  "followUpSchedules": {
+    "default": {
+      "label": "Standard lead follow-up",
+      "steps": [
+        { "step": "Greet & qualify", "delayMinutes": 0, "channel": "whatsapp", "purpose": "Thank them and ask what they need", "text": "Hi {{lead.name}}, thanks for contacting {{business.name}}! What are you looking for, and by when do you need it?" },
+        { "step": "Gentle nudge", "delayMinutes": 1440, "channel": "whatsapp", "purpose": "Check if they saw the message", "text": "Hi {{lead.name}}, just checking in. Can I help you with prices or details from {{business.name}}?" },
+        { "step": "AI call", "delayMinutes": 4320, "channel": "ai_voice_call", "purpose": "Qualify by phone", "objective": "Qualify interest and book the next step" },
+        { "step": "Final check-in", "delayMinutes": 10080, "channel": "whatsapp", "purpose": "Leave the door open", "text": "Hi {{lead.name}}, whenever you are ready, just reply here. {{business.name}} is happy to help." }
+      ]
+    },
+    "hot_lead": {
+      "label": "Hot lead fast-track",
+      "steps": [
+        { "step": "Instant reply", "delayMinutes": 0, "channel": "whatsapp", "purpose": "Confirm interest", "text": "Hi {{lead.name}}, great to hear from you! {{business.name}} can help right away. When is a good time for a quick call?" },
+        { "step": "AI call", "delayMinutes": 120, "channel": "ai_voice_call", "purpose": "Close while interest is high", "objective": "Confirm requirement, share price range and book a visit or order" }
+      ]
+    }
+  },
+  "dailyBriefing": { "hourIst": 9, "label": "Morning briefing at 9 AM" }
+}

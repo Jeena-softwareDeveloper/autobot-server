@@ -1,7 +1,8 @@
-node_modules/
-dist/
-/storage/
-_opensource_repos/
+node_modules
+dist
+.mastra
 .env
 .env.*
 !.env.example
+*.db
+*.db-*

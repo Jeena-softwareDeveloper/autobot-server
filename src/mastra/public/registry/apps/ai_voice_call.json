@@ -1,0 +1,104 @@
+{
+  "appKey": "ai_voice_call",
+  "displayName": "AI Voice Call (Tamil / English)",
+  "description": "AI sales calls to your leads in Tamil, Tanglish or English — qualifies, answers FAQs and logs the outcome.",
+  "tagline": "AI calls hot leads in Tamil & English",
+  "logoUrl": null,
+  "category": "COMMUNICATION",
+  "featured": true,
+  "featuredRank": 3,
+  "aliases": ["call", "voice", "ai call", "phone call", "bolna"],
+  "auth": {
+    "authType": "API_KEY",
+    "credentialFields": [
+      { "key": "apiKey", "label": "Bolna API key", "required": true, "secret": true },
+      { "key": "agentId", "label": "Bolna agent ID", "required": true },
+      { "key": "fromNumber", "label": "Caller ID number (optional)", "required": false, "placeholder": "+9180XXXXXXXX" }
+    ]
+  },
+  "managed": {
+    "requiredEnv": ["BOLNA_API_KEY", "BOLNA_AGENT_ID"],
+    "allowDemo": true,
+    "accountLabel": "Jeenora Managed AI Voice",
+    "credentials": {
+      "apiKey": "{{env.BOLNA_API_KEY}}",
+      "agentId": "{{env.BOLNA_AGENT_ID}}",
+      "fromNumber": "{{env.BOLNA_FROM_NUMBER}}"
+    }
+  },
+  "actions": [
+    {
+      "key": "call_lead",
+      "name": "AI Call Lead",
+      "description": "Place an AI sales call to a lead in their language using the business profile.",
+      "requiresApproval": true,
+      "props": {
+        "leadId": { "type": "SHORT_TEXT", "displayName": "Lead", "required": true },
+        "objective": { "type": "LONG_TEXT", "displayName": "Call objective", "required": false, "defaultValue": "Qualify interest and book the next step" },
+        "languageCode": {
+          "type": "STATIC_DROPDOWN",
+          "displayName": "Language",
+          "required": false,
+          "defaultValue": "ta-IN",
+          "options": [
+            { "label": "Tamil", "value": "ta-IN" },
+            { "label": "Tanglish", "value": "ta-EN" },
+            { "label": "English", "value": "en-IN" }
+          ]
+        }
+      },
+      "resolve": { "lead": "{{inputs.leadId}}" },
+      "steps": [
+        {
+          "id": "call",
+          "method": "POST",
+          "url": "{{env.BOLNA_API_BASE_URL|default:https://api.bolna.ai}}/call",
+          "headers": { "Authorization": "Bearer {{credentials.apiKey}}" },
+          "bodyType": "json",
+          "body": {
+            "agent_id": "{{credentials.agentId}}",
+            "recipient_phone_number": "{{lead.contactPhone}}",
+            "from_phone_number": "{{credentials.fromNumber}}",
+            "user_data": {
+              "lead_name": "{{lead.contactName}}",
+              "business_name": "{{tenant.businessName}}",
+              "objective": "{{inputs.objective}}",
+              "language": "{{inputs.languageCode}}"
+            }
+          },
+          "demo": { "execution_id": "demo-{{uuid}}", "status": "queued" }
+        }
+      ],
+      "result": {
+        "providerCallId": "{{steps.call.execution_id}}",
+        "status": "INITIATED",
+        "leadId": "{{lead.id}}",
+        "to": "{{lead.contactPhone}}",
+        "objective": "{{inputs.objective}}",
+        "languageCode": "{{inputs.languageCode}}"
+      },
+      "effects": ["record_ai_call"]
+    }
+  ],
+  "webhook": {
+    "idPaths": ["execution_id", "id", "call_id"],
+    "statusPath": "status",
+    "completedStatuses": ["completed", "call-disconnected", "ended"],
+    "failedStatuses": ["failed", "error", "no-answer", "busy", "canceled"],
+    "fields": {
+      "summary": "summary",
+      "transcript": "transcript",
+      "durationSec": "telephony_data.duration|conversation_duration",
+      "recordingUrl": "telephony_data.recording_url|recording_url",
+      "outcome": "extracted_data.outcome"
+    }
+  },
+  "liveDashboard": {
+    "sourceQuery": "ai_calls",
+    "section": { "id": "calls", "title": "Recent AI calls", "emptyText": "No AI calls yet. Ask Jeenu to call a hot lead." },
+    "quickPrompts": [
+      { "label": "Call my hot leads", "prompt": "AI call my hot leads now" },
+      { "label": "Call summary", "prompt": "Show today's AI call outcomes" }
+    ]
+  }
+}

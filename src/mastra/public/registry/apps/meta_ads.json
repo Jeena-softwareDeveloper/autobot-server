@@ -1,0 +1,263 @@
+{
+  "appKey": "meta_ads",
+  "displayName": "Meta Ads",
+  "description": "Create and manage Facebook & Instagram lead ads, budgets and campaign status.",
+  "tagline": "Run Facebook & Instagram ads that bring leads",
+  "logoUrl": "https://cdn.activepieces.com/pieces/facebook.png",
+  "category": "MARKETING",
+  "featured": true,
+  "featuredRank": 1,
+  "aliases": ["facebook ads", "instagram ads", "meta", "facebook", "ads"],
+  "auth": {
+    "authType": "OAUTH2",
+    "authUrl": "https://www.facebook.com/v21.0/dialog/oauth",
+    "tokenUrl": "https://graph.facebook.com/v21.0/oauth/access_token",
+    "scopes": ["ads_read", "ads_management", "business_management", "pages_show_list", "leads_retrieval"],
+    "scopesEnv": "META_ADS_SCOPES",
+    "clientIdEnv": "META_APP_ID",
+    "clientSecretEnv": "META_APP_SECRET",
+    "redirectUriEnv": "META_REDIRECT_URI",
+    "extraAuthParams": { "config_id": "{{env.META_ADS_CONFIG_ID}}" },
+    "postConnect": [
+      {
+        "id": "longLived",
+        "method": "GET",
+        "url": "https://graph.facebook.com/v21.0/oauth/access_token?grant_type=fb_exchange_token&client_id={{env.META_APP_ID}}&client_secret={{env.META_APP_SECRET}}&fb_exchange_token={{credentials.accessToken}}",
+        "optional": true,
+        "saveCredentials": { "accessToken": "access_token" }
+      },
+      {
+        "id": "me",
+        "method": "GET",
+        "url": "https://graph.facebook.com/v21.0/me?fields=id,name",
+        "auth": "bearer",
+        "account": { "externalAccountId": "id", "accountLabel": "name" },
+        "saveMetadata": { "metaUserName": "name" }
+      },
+      {
+        "id": "adAccounts",
+        "method": "GET",
+        "url": "https://graph.facebook.com/v21.0/me/adaccounts?fields=id,name,currency&limit=25",
+        "auth": "bearer",
+        "optional": true,
+        "saveMetadata": {
+          "adAccountId": "data.0.id",
+          "adAccountName": "data.0.name",
+          "currency": "data.0.currency"
+        }
+      },
+      {
+        "id": "pages",
+        "method": "GET",
+        "url": "https://graph.facebook.com/v21.0/me/accounts?fields=id,name&limit=25",
+        "auth": "bearer",
+        "optional": true,
+        "saveMetadata": { "pageId": "data.0.id", "pages": "data" }
+      }
+    ]
+  },
+  "webhookRouting": {
+    "metadataKeys": ["pageId", "pages.*.id"],
+    "field": "leadgen",
+    "routeValuePath": "page_id",
+    "dedupePath": "leadgen_id",
+    "leadSource": "meta_ad",
+    "fetch": {
+      "id": "record",
+      "method": "GET",
+      "url": "https://graph.facebook.com/v21.0/{{item.leadgen_id}}?fields=field_data,created_time,ad_id,campaign_id,form_id",
+      "auth": "bearer"
+    },
+    "fields": {
+      "name": "record.field_data[name=full_name].values.0|record.field_data[name=first_name].values.0",
+      "phone": "record.field_data[name=phone_number].values.0|record.field_data[name=phone].values.0",
+      "city": "record.field_data[name=city].values.0",
+      "campaignId": "record.campaign_id|item.ad_id"
+    }
+  },
+  "actions": [
+    {
+      "key": "list_campaigns",
+      "name": "List Campaigns",
+      "description": "List the ad account's campaigns with status, objective and daily budget.",
+      "requiresApproval": false,
+      "props": {},
+      "steps": [
+        {
+          "id": "campaigns",
+          "method": "GET",
+          "url": "https://graph.facebook.com/v21.0/{{metadata.adAccountId}}/campaigns?fields=id,name,status,objective,daily_budget,created_time&limit=25",
+          "auth": "bearer"
+        }
+      ],
+      "result": { "campaigns": "{{steps.campaigns.data}}" }
+    },
+    {
+      "key": "get_insights",
+      "name": "Ad Performance Today",
+      "description": "Spend, reach, impressions and clicks for the ad account.",
+      "requiresApproval": false,
+      "props": {
+        "datePreset": {
+          "type": "STATIC_DROPDOWN",
+          "displayName": "Period",
+          "required": false,
+          "defaultValue": "today",
+          "options": [
+            { "label": "Today", "value": "today" },
+            { "label": "Last 7 days", "value": "last_7d" },
+            { "label": "Last 30 days", "value": "last_30d" }
+          ]
+        }
+      },
+      "steps": [
+        {
+          "id": "insights",
+          "method": "GET",
+          "url": "https://graph.facebook.com/v21.0/{{metadata.adAccountId}}/insights?fields=spend,reach,impressions,clicks&date_preset={{inputs.datePreset}}",
+          "auth": "bearer"
+        }
+      ],
+      "result": { "insights": "{{steps.insights.data.0}}" }
+    },
+    {
+      "key": "create_ad_campaign",
+      "name": "Create Lead Ad Campaign",
+      "description": "Create a paused traffic campaign with an ad set (and ad when a Facebook Page is linked). Review in Ads Manager, then activate.",
+      "requiresApproval": true,
+      "props": {
+        "campaignName": { "type": "SHORT_TEXT", "displayName": "Campaign name", "required": true },
+        "headline": { "type": "SHORT_TEXT", "displayName": "Headline", "required": true },
+        "primaryText": { "type": "LONG_TEXT", "displayName": "Ad text", "required": true },
+        "dailyBudgetInr": { "type": "NUMBER", "displayName": "Daily budget (₹)", "required": true, "defaultValue": 300 },
+        "city": { "type": "SHORT_TEXT", "displayName": "City / area", "required": false },
+        "ageMin": { "type": "NUMBER", "displayName": "Minimum age", "required": false, "defaultValue": 21 },
+        "ageMax": { "type": "NUMBER", "displayName": "Maximum age", "required": false, "defaultValue": 55 },
+        "destinationUrl": { "type": "SHORT_TEXT", "displayName": "Landing page / WhatsApp link", "required": true }
+      },
+      "steps": [
+        {
+          "id": "campaign",
+          "method": "POST",
+          "url": "https://graph.facebook.com/v21.0/{{metadata.adAccountId}}/campaigns",
+          "auth": "bearer",
+          "bodyType": "form",
+          "body": {
+            "name": "{{inputs.campaignName}}",
+            "objective": "OUTCOME_TRAFFIC",
+            "status": "PAUSED",
+            "special_ad_categories": "[]",
+            "is_adset_budget_sharing_enabled": "false"
+          }
+        },
+        {
+          "id": "adset",
+          "method": "POST",
+          "url": "https://graph.facebook.com/v21.0/{{metadata.adAccountId}}/adsets",
+          "auth": "bearer",
+          "bodyType": "form",
+          "body": {
+            "name": "{{inputs.campaignName}} · Ad set",
+            "campaign_id": "{{steps.campaign.id}}",
+            "daily_budget": "{{inputs.dailyBudgetInr|times:100}}",
+            "billing_event": "IMPRESSIONS",
+            "optimization_goal": "LINK_CLICKS",
+            "bid_strategy": "LOWEST_COST_WITHOUT_CAP",
+            "targeting": "{\"geo_locations\":{\"countries\":[\"IN\"]},\"age_min\":{{inputs.ageMin}},\"age_max\":{{inputs.ageMax}}}",
+            "status": "PAUSED"
+          }
+        },
+        {
+          "id": "creative",
+          "when": "{{metadata.pageId}}",
+          "method": "POST",
+          "url": "https://graph.facebook.com/v21.0/{{metadata.adAccountId}}/adcreatives",
+          "auth": "bearer",
+          "bodyType": "form",
+          "body": {
+            "name": "{{inputs.campaignName}} · Creative",
+            "object_story_spec": "{{object_story_spec|json}}"
+          },
+          "let": {
+            "object_story_spec": {
+              "page_id": "{{metadata.pageId}}",
+              "link_data": {
+                "message": "{{inputs.primaryText}}",
+                "name": "{{inputs.headline}}",
+                "link": "{{inputs.destinationUrl}}",
+                "call_to_action": { "type": "LEARN_MORE", "value": { "link": "{{inputs.destinationUrl}}" } }
+              }
+            }
+          }
+        },
+        {
+          "id": "ad",
+          "when": "{{steps.creative.id}}",
+          "method": "POST",
+          "url": "https://graph.facebook.com/v21.0/{{metadata.adAccountId}}/ads",
+          "auth": "bearer",
+          "bodyType": "form",
+          "body": {
+            "name": "{{inputs.campaignName}} · Ad",
+            "adset_id": "{{steps.adset.id}}",
+            "creative": "{\"creative_id\":\"{{steps.creative.id}}\"}",
+            "status": "PAUSED"
+          }
+        }
+      ],
+      "result": {
+        "campaignId": "{{steps.campaign.id}}",
+        "adSetId": "{{steps.adset.id}}",
+        "adId": "{{steps.ad.id}}",
+        "status": "PAUSED",
+        "adsManagerUrl": "https://adsmanager.facebook.com/adsmanager/manage/campaigns?act={{metadata.adAccountId|strip:act_}}",
+        "note": "Created paused. Review it in Ads Manager, then say \"activate campaign\" to go live."
+      }
+    },
+    {
+      "key": "update_campaign_status",
+      "name": "Pause / Activate Campaign",
+      "description": "Switch a campaign between ACTIVE and PAUSED.",
+      "requiresApproval": true,
+      "props": {
+        "campaignId": { "type": "SHORT_TEXT", "displayName": "Campaign ID", "required": true },
+        "status": {
+          "type": "STATIC_DROPDOWN",
+          "displayName": "Status",
+          "required": true,
+          "options": [
+            { "label": "Active", "value": "ACTIVE" },
+            { "label": "Paused", "value": "PAUSED" }
+          ]
+        }
+      },
+      "steps": [
+        {
+          "id": "update",
+          "method": "POST",
+          "url": "https://graph.facebook.com/v21.0/{{inputs.campaignId}}",
+          "auth": "bearer",
+          "bodyType": "form",
+          "body": { "status": "{{inputs.status}}" }
+        }
+      ],
+      "result": { "campaignId": "{{inputs.campaignId}}", "status": "{{inputs.status}}", "success": "{{steps.update.success}}" }
+    }
+  ],
+  "liveDashboard": {
+    "sourceAction": "list_campaigns",
+    "listPath": "campaigns",
+    "section": { "id": "campaigns", "title": "Campaigns", "emptyText": "No campaigns yet. Ask Jeenu to create your first ad." },
+    "item": {
+      "id": "{{item.id}}",
+      "title": "{{item.name}}",
+      "subtitle": "{{item.objective}}",
+      "statusBadge": "{{item.status}}",
+      "toggleAction": { "actionKey": "update_campaign_status", "targetInput": "campaignId", "stateInput": "status" }
+    },
+    "quickPrompts": [
+      { "label": "Create a new ad", "prompt": "Create a Meta ad campaign for my business" },
+      { "label": "How are my ads doing?", "prompt": "Show my Meta ads performance today" }
+    ]
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "appKey": "jeenu_workflow",
+  "displayName": "Jeenu Automations",
+  "description": "Built-in automation steps: owner tasks and WhatsApp broadcasts that need approval.",
+  "category": "PRODUCTIVITY",
+  "hidden": true,
+  "auth": { "authType": "NONE" },
+  "actions": [
+    {
+      "key": "broadcast_whatsapp",
+      "name": "WhatsApp Broadcast",
+      "description": "Send a WhatsApp message to recent customers.",
+      "requiresApproval": true,
+      "props": {
+        "text": { "type": "LONG_TEXT", "displayName": "Message", "required": true },
+        "audience": { "type": "SHORT_TEXT", "displayName": "Audience", "required": false, "defaultValue": "recent_customers" },
+        "limit": { "type": "NUMBER", "displayName": "Max recipients", "required": false, "defaultValue": 50 }
+      },
+      "result": { "audience": "{{inputs.audience}}" },
+      "effects": ["broadcast_whatsapp"]
+    },
+    {
+      "key": "create_task",
+      "name": "Owner Task",
+      "description": "Post a task card to the owner's chat.",
+      "requiresApproval": false,
+      "props": {
+        "title": { "type": "SHORT_TEXT", "displayName": "Title", "required": true },
+        "body": { "type": "LONG_TEXT", "displayName": "Details", "required": false },
+        "prompt": { "type": "SHORT_TEXT", "displayName": "Follow-up prompt", "required": false }
+      },
+      "result": { "title": "{{inputs.title}}" },
+      "effects": ["notify_owner"]
+    }
+  ]
+}

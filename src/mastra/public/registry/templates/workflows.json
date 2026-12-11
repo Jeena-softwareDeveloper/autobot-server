@@ -1,0 +1,1242 @@
+{
+  "templates": [
+    {
+      "templateKey": "common_callback_followup",
+      "industries": [
+        "common"
+      ],
+      "name": "Call back later → reminder + call task",
+      "description": "When you log “call back later” or “no answer”, Jeenu messages the customer at the time you picked and puts a call task on your feed.",
+      "category": "SALES",
+      "trigger": {
+        "type": "event",
+        "event": "call.logged",
+        "filter": {
+          "outcomeIn": [
+            "CALL_BACK_LATER",
+            "NO_ANSWER"
+          ]
+        },
+        "repeat": true
+      },
+      "nodes": [
+        {
+          "id": "wait_callback",
+          "type": "wait",
+          "label": "Wait until callback time",
+          "params": {
+            "hours": 2,
+            "cancelOn": [
+              "whatsapp.inbound",
+              "deal.won",
+              "deal.lost"
+            ],
+            "untilField": "event.nextFollowUpAt"
+          }
+        },
+        {
+          "id": "callback_msg",
+          "type": "ai_message",
+          "label": "WhatsApp before the call",
+          "params": {
+            "goal": "callback_reminder",
+            "instruction": "Tell {{lead.name}} you tried calling from {{business.name}} and ask for a good time to talk.",
+            "fallbackText": "Hi {{lead.name}}, this is {{business.name}}. We tried reaching you. When is a good time for a quick call?",
+            "stopIfLeadStatusIn": [
+              "WON",
+              "CONVERTED",
+              "LOST"
+            ]
+          }
+        },
+        {
+          "id": "call_task",
+          "type": "create_task",
+          "label": "Call task for you",
+          "params": {
+            "title": "Call {{lead.fullName}} back now"
+          }
+        }
+      ],
+      "edges": [
+        {
+          "to": "callback_msg",
+          "from": "wait_callback"
+        },
+        {
+          "to": "call_task",
+          "from": "callback_msg"
+        }
+      ],
+      "requiredApps": [
+        "whatsapp"
+      ]
+    },
+    {
+      "templateKey": "common_daily_briefing",
+      "industries": [
+        "common"
+      ],
+      "name": "9 AM business briefing",
+      "description": "Every morning at 9: yesterday’s leads and sales, what your automations did, and today’s focus.",
+      "category": "INSIGHTS",
+      "trigger": {
+        "type": "schedule",
+        "hourIst": 9
+      },
+      "nodes": [
+        {
+          "id": "briefing",
+          "type": "notify_owner",
+          "label": "Morning briefing",
+          "params": {
+            "briefing": true
+          }
+        }
+      ],
+      "edges": [],
+      "requiredApps": []
+    },
+    {
+      "templateKey": "common_dues_ladder",
+      "industries": [
+        "common"
+      ],
+      "name": "Overdue invoice → reminder ladder",
+      "description": "Unpaid invoices past their due date get a polite WhatsApp reminder with your UPI link, a firmer one 3 days later, then a call task for you. Stops as soon as it is marked paid.",
+      "category": "COLLECTIONS",
+      "trigger": {
+        "type": "event",
+        "event": "invoice.overdue"
+      },
+      "nodes": [
+        {
+          "id": "remind1",
+          "type": "send_whatsapp",
+          "label": "Polite reminder",
+          "params": {
+            "text": "Hi {{lead.name}}, a gentle reminder from {{business.name}}: invoice {{invoice.number}} for {{invoice.amount}} was due on {{invoice.dueDate}}. {{invoice.payLine}}"
+          }
+        },
+        {
+          "id": "wait1",
+          "type": "wait",
+          "label": "Wait 3d",
+          "params": {
+            "days": 3,
+            "cancelOn": [
+              "invoice.paid"
+            ]
+          }
+        },
+        {
+          "id": "check1",
+          "type": "condition",
+          "label": "Still unpaid?",
+          "params": {
+            "op": "in",
+            "field": "invoice.status",
+            "value": [
+              "SENT",
+              "OVERDUE",
+              "PARTIALLY_PAID",
+              "DRAFT"
+            ]
+          }
+        },
+        {
+          "id": "remind2",
+          "type": "send_whatsapp",
+          "label": "Firm reminder",
+          "params": {
+            "text": "Hi {{lead.name}}, second reminder from {{business.name}}: invoice {{invoice.number}} for {{invoice.amount}} is still pending. Please clear it today. {{invoice.payLine}}"
+          }
+        },
+        {
+          "id": "wait2",
+          "type": "wait",
+          "label": "Wait 4d",
+          "params": {
+            "days": 4,
+            "cancelOn": [
+              "invoice.paid"
+            ]
+          }
+        },
+        {
+          "id": "check2",
+          "type": "condition",
+          "label": "Still unpaid?",
+          "params": {
+            "op": "in",
+            "field": "invoice.status",
+            "value": [
+              "SENT",
+              "OVERDUE",
+              "PARTIALLY_PAID",
+              "DRAFT"
+            ]
+          }
+        },
+        {
+          "id": "call_task",
+          "type": "create_task",
+          "label": "Call to collect",
+          "params": {
+            "body": "Two WhatsApp reminders sent. Time for a personal call.",
+            "title": "Call {{lead.fullName}} about {{invoice.amount}} overdue"
+          }
+        }
+      ],
+      "edges": [
+        {
+          "to": "wait1",
+          "from": "remind1"
+        },
+        {
+          "to": "check1",
+          "from": "wait1"
+        },
+        {
+          "to": "remind2",
+          "from": "check1",
+          "when": "true"
+        },
+        {
+          "to": "wait2",
+          "from": "remind2"
+        },
+        {
+          "to": "check2",
+          "from": "wait2"
+        },
+        {
+          "to": "call_task",
+          "from": "check2",
+          "when": "true"
+        }
+      ],
+      "requiredApps": [
+        "whatsapp"
+      ]
+    },
+    {
+      "templateKey": "common_hot_lead_ai_call",
+      "industries": [
+        "common"
+      ],
+      "name": "Hot lead silent 2h → AI agent calls or replies",
+      "description": "When a lead turns hot but goes quiet for 2 hours, Jeenu’s AI agent reads the chat and decides: answer their open question on WhatsApp, or AI-call them in Tamil or English (9 AM – 8 PM). If it cannot reach them, you get a call task.",
+      "category": "SALES",
+      "trigger": {
+        "type": "event",
+        "event": "lead.status_changed",
+        "filter": {
+          "statusIn": [
+            "HOT"
+          ]
+        }
+      },
+      "nodes": [
+        {
+          "id": "wait2h",
+          "type": "wait",
+          "label": "Wait 2h",
+          "params": {
+            "hours": 2,
+            "cancelOn": [
+              "whatsapp.inbound",
+              "deal.won",
+              "deal.lost"
+            ]
+          }
+        },
+        {
+          "id": "sales_agent",
+          "type": "ai_agent",
+          "label": "AI sales agent",
+          "params": {
+            "guards": {
+              "stopIfLeadStatusIn": [
+                "WON",
+                "CONVERTED",
+                "LOST"
+              ]
+            },
+            "builtins": [
+              "get_lead_context",
+              "send_whatsapp_message",
+              "ai_voice_call",
+              "create_task"
+            ],
+            "instructions": "{{lead.name}} showed strong interest but has been quiet for 2 hours.\n1. Read the lead context first.\n2. If their last message asked something the business info answers, reply once on WhatsApp.\n3. Otherwise place an AI voice call whose objective answers their questions, confirms what they need and books the next step.\n4. If the call is not possible right now, create a task for the owner to call them.\nFinish with a one-line summary; decision \"yes\" if you reached out, \"no\" if not."
+          }
+        }
+      ],
+      "edges": [
+        {
+          "to": "sales_agent",
+          "from": "wait2h"
+        }
+      ],
+      "requiredApps": [
+        "whatsapp",
+        "ai_voice_call"
+      ]
+    },
+    {
+      "templateKey": "common_hot_lead_alert",
+      "industries": [
+        "common"
+      ],
+      "name": "Hot lead → call now alert",
+      "description": "When AI marks a lead as ready to buy, you get a “call now” card with one-tap dialing.",
+      "category": "SALES",
+      "trigger": {
+        "type": "event",
+        "event": "lead.status_changed",
+        "filter": {
+          "statusIn": [
+            "QUALIFIED",
+            "HOT"
+          ]
+        }
+      },
+      "nodes": [
+        {
+          "id": "call_now",
+          "type": "create_task",
+          "label": "Call-now card",
+          "params": {
+            "body": "Jeenu qualified this lead on WhatsApp. Calls within 15 minutes close best.",
+            "title": "Call {{lead.fullName}} now — ready to buy"
+          }
+        }
+      ],
+      "edges": [],
+      "requiredApps": []
+    },
+    {
+      "templateKey": "common_lead_cadence",
+      "industries": [
+        "common"
+      ],
+      "name": "New lead → WhatsApp greeting + follow-ups",
+      "description": "Every new Meta Ads or manual lead gets an instant WhatsApp greeting, follow-ups at 2h, 1d, 3d and 7d, and a call task if they stay silent. Stops the moment they reply.",
+      "category": "SALES",
+      "trigger": {
+        "type": "event",
+        "event": "lead.created",
+        "filter": {
+          "sourceNotIn": [
+            "whatsapp_inbound",
+            "DISCOVERY",
+            "maps_search"
+          ]
+        }
+      },
+      "nodes": [
+        {
+          "id": "greet",
+          "type": "ai_message",
+          "label": "Instant WhatsApp greeting",
+          "params": {
+            "goal": "greet_and_qualify",
+            "instruction": "Greet {{lead.name}} warmly, thank them for their interest in {{business.name}} ({{business.products}}), and ask one simple question about what they need and when.",
+            "fallbackText": "Hi {{lead.name}}, thanks for your interest in {{business.name}}! What are you looking for, and by when do you need it?",
+            "stopIfLeadStatusIn": [
+              "WON",
+              "CONVERTED",
+              "LOST"
+            ]
+          }
+        },
+        {
+          "id": "wait1",
+          "type": "wait",
+          "label": "Wait 2h",
+          "params": {
+            "hours": 2,
+            "cancelOn": [
+              "whatsapp.inbound",
+              "deal.won",
+              "deal.lost"
+            ]
+          }
+        },
+        {
+          "id": "nudge1",
+          "type": "ai_message",
+          "label": "Follow-up #1",
+          "params": {
+            "goal": "follow_up",
+            "instruction": "Gently check if {{lead.name}} saw the earlier message and offer help choosing.",
+            "fallbackText": "Hi {{lead.name}}, just checking in. Can I help you with prices or details from {{business.name}}?",
+            "stopIfReplied": true,
+            "stopIfLeadStatusIn": [
+              "WON",
+              "CONVERTED",
+              "LOST",
+              "QUALIFIED",
+              "HOT"
+            ]
+          }
+        },
+        {
+          "id": "mark_follow_up",
+          "type": "update_lead",
+          "label": "Move to Follow-Up",
+          "params": {
+            "status": "FOLLOW_UP",
+            "onlyFrom": [
+              "NEW",
+              "AI_CHATTING"
+            ]
+          }
+        },
+        {
+          "id": "wait2",
+          "type": "wait",
+          "label": "Wait 22h",
+          "params": {
+            "hours": 22,
+            "cancelOn": [
+              "whatsapp.inbound",
+              "deal.won",
+              "deal.lost"
+            ]
+          }
+        },
+        {
+          "id": "nudge2",
+          "type": "ai_message",
+          "label": "Follow-up #2",
+          "params": {
+            "goal": "follow_up",
+            "instruction": "Share one helpful reason to choose {{business.name}} and ask if they want details.",
+            "fallbackText": "Hi {{lead.name}}, many customers choose {{business.name}} for quick service and fair prices. Shall I share details?",
+            "stopIfReplied": true,
+            "stopIfLeadStatusIn": [
+              "WON",
+              "CONVERTED",
+              "LOST",
+              "QUALIFIED",
+              "HOT"
+            ]
+          }
+        },
+        {
+          "id": "wait3",
+          "type": "wait",
+          "label": "Wait 2d",
+          "params": {
+            "hours": 48,
+            "cancelOn": [
+              "whatsapp.inbound",
+              "deal.won",
+              "deal.lost"
+            ]
+          }
+        },
+        {
+          "id": "nudge3",
+          "type": "ai_message",
+          "label": "Follow-up #3",
+          "params": {
+            "goal": "follow_up",
+            "instruction": "Polite last check-in; ask if now is a good time or if they want a call.",
+            "fallbackText": "Hi {{lead.name}}, should I call you for 2 minutes to help, or is WhatsApp better?",
+            "stopIfReplied": true,
+            "stopIfLeadStatusIn": [
+              "WON",
+              "CONVERTED",
+              "LOST",
+              "QUALIFIED",
+              "HOT"
+            ]
+          }
+        },
+        {
+          "id": "wait4",
+          "type": "wait",
+          "label": "Wait 4d",
+          "params": {
+            "hours": 96,
+            "cancelOn": [
+              "whatsapp.inbound",
+              "deal.won",
+              "deal.lost"
+            ]
+          }
+        },
+        {
+          "id": "nudge4",
+          "type": "ai_message",
+          "label": "Follow-up #4",
+          "params": {
+            "goal": "follow_up",
+            "instruction": "Friendly final message saying you are available whenever they are ready.",
+            "fallbackText": "Hi {{lead.name}}, whenever you are ready, just reply here. {{business.name}} is happy to help.",
+            "stopIfReplied": true,
+            "stopIfLeadStatusIn": [
+              "WON",
+              "CONVERTED",
+              "LOST",
+              "QUALIFIED",
+              "HOT"
+            ]
+          }
+        },
+        {
+          "id": "wait_final",
+          "type": "wait",
+          "label": "Wait 1d",
+          "params": {
+            "hours": 24,
+            "cancelOn": [
+              "whatsapp.inbound",
+              "deal.won",
+              "deal.lost"
+            ]
+          }
+        },
+        {
+          "id": "call_task",
+          "type": "create_task",
+          "label": "Call task for you",
+          "params": {
+            "body": "No reply on WhatsApp yet. A quick call usually closes it.",
+            "title": "Call {{lead.fullName}} — no reply after 4 WhatsApp follow-ups"
+          }
+        }
+      ],
+      "edges": [
+        {
+          "to": "wait1",
+          "from": "greet"
+        },
+        {
+          "to": "nudge1",
+          "from": "wait1"
+        },
+        {
+          "to": "mark_follow_up",
+          "from": "nudge1"
+        },
+        {
+          "to": "wait2",
+          "from": "mark_follow_up"
+        },
+        {
+          "to": "nudge2",
+          "from": "wait2"
+        },
+        {
+          "to": "wait3",
+          "from": "nudge2"
+        },
+        {
+          "to": "nudge3",
+          "from": "wait3"
+        },
+        {
+          "to": "wait4",
+          "from": "nudge3"
+        },
+        {
+          "to": "nudge4",
+          "from": "wait4"
+        },
+        {
+          "to": "wait_final",
+          "from": "nudge4"
+        },
+        {
+          "to": "call_task",
+          "from": "wait_final"
+        }
+      ],
+      "requiredApps": [
+        "whatsapp"
+      ]
+    },
+    {
+      "templateKey": "common_won_thankyou",
+      "industries": [
+        "common"
+      ],
+      "name": "Sale closed → thank-you + referral ask",
+      "description": "When you mark a lead Won, Jeenu thanks them on WhatsApp and asks for a referral two days later.",
+      "category": "RETENTION",
+      "trigger": {
+        "type": "event",
+        "event": "deal.won"
+      },
+      "nodes": [
+        {
+          "id": "thanks",
+          "type": "send_whatsapp",
+          "label": "Thank-you message",
+          "params": {
+            "text": "Thank you {{lead.name}} for choosing {{business.name}}! Save this number and message us anytime you need anything."
+          }
+        },
+        {
+          "id": "wait2d",
+          "type": "wait",
+          "label": "Wait 2d",
+          "params": {
+            "days": 2
+          }
+        },
+        {
+          "id": "referral",
+          "type": "send_whatsapp",
+          "label": "Referral ask",
+          "params": {
+            "text": "Hi {{lead.name}}, hope all is well! If your friends or family need anything, share their number and {{business.name}} will take good care of them."
+          }
+        }
+      ],
+      "edges": [
+        {
+          "to": "wait2d",
+          "from": "thanks"
+        },
+        {
+          "to": "referral",
+          "from": "wait2d"
+        }
+      ],
+      "requiredApps": [
+        "whatsapp"
+      ]
+    },
+    {
+      "templateKey": "finance_document_followup",
+      "industries": [
+        "finance"
+      ],
+      "name": "Qualified applicant → KYC document checklist",
+      "description": "When a loan lead is qualified, Jeenu sends the document checklist, reminds after a day, then gives you a collect-documents task.",
+      "category": "SALES",
+      "trigger": {
+        "type": "event",
+        "event": "lead.status_changed",
+        "filter": {
+          "statusIn": [
+            "QUALIFIED",
+            "HOT"
+          ]
+        }
+      },
+      "nodes": [
+        {
+          "id": "docs",
+          "type": "send_whatsapp",
+          "label": "Document checklist",
+          "params": {
+            "text": "Hi {{lead.name}}, to process your loan with {{business.name}} please share: PAN card, Aadhaar, last 3 months bank statement, and salary slips or ITR. You can send photos here."
+          }
+        },
+        {
+          "id": "wait1d",
+          "type": "wait",
+          "label": "Wait 1d",
+          "params": {
+            "days": 1,
+            "cancelOn": [
+              "deal.won",
+              "deal.lost"
+            ]
+          }
+        },
+        {
+          "id": "still_open",
+          "type": "condition",
+          "label": "Still in process?",
+          "params": {
+            "op": "not_in",
+            "field": "lead.status",
+            "value": [
+              "WON",
+              "CONVERTED",
+              "LOST"
+            ]
+          }
+        },
+        {
+          "id": "docs_reminder",
+          "type": "send_whatsapp",
+          "label": "Document reminder",
+          "params": {
+            "text": "Hi {{lead.name}}, a quick reminder to share your documents (PAN, Aadhaar, bank statement, income proof) so we can move your loan forward."
+          }
+        },
+        {
+          "id": "wait2d",
+          "type": "wait",
+          "label": "Wait 2d",
+          "params": {
+            "days": 2,
+            "cancelOn": [
+              "deal.won",
+              "deal.lost"
+            ]
+          }
+        },
+        {
+          "id": "collect_task",
+          "type": "create_task",
+          "label": "Collect documents",
+          "params": {
+            "title": "Collect KYC documents from {{lead.fullName}}"
+          }
+        }
+      ],
+      "edges": [
+        {
+          "to": "wait1d",
+          "from": "docs"
+        },
+        {
+          "to": "still_open",
+          "from": "wait1d"
+        },
+        {
+          "to": "docs_reminder",
+          "from": "still_open",
+          "when": "true"
+        },
+        {
+          "to": "wait2d",
+          "from": "docs_reminder"
+        },
+        {
+          "to": "collect_task",
+          "from": "wait2d"
+        }
+      ],
+      "requiredApps": [
+        "whatsapp"
+      ]
+    },
+    {
+      "templateKey": "finance_emi_due_reminder",
+      "industries": [
+        "finance"
+      ],
+      "name": "EMI due → 3-day and due-day reminders",
+      "description": "For every EMI/invoice, Jeenu reminds the borrower 3 days before and on the due date, with your UPI link.",
+      "category": "COLLECTIONS",
+      "trigger": {
+        "type": "event",
+        "event": "invoice.created"
+      },
+      "nodes": [
+        {
+          "id": "wait_pre",
+          "type": "wait",
+          "label": "3 days before due",
+          "params": {
+            "cancelOn": [
+              "invoice.paid"
+            ],
+            "atHourIst": 10,
+            "offsetDays": -3,
+            "untilField": "invoice.dueDate"
+          }
+        },
+        {
+          "id": "check_pre",
+          "type": "condition",
+          "label": "Still unpaid?",
+          "params": {
+            "op": "in",
+            "field": "invoice.status",
+            "value": [
+              "SENT",
+              "OVERDUE",
+              "PARTIALLY_PAID",
+              "DRAFT"
+            ]
+          }
+        },
+        {
+          "id": "pre_due",
+          "type": "send_whatsapp",
+          "label": "Pre-due reminder",
+          "params": {
+            "text": "Hi {{lead.name}}, your EMI of {{invoice.amount}} with {{business.name}} is due on {{invoice.dueDate}}. {{invoice.payLine}}"
+          }
+        },
+        {
+          "id": "wait_due",
+          "type": "wait",
+          "label": "On due date",
+          "params": {
+            "cancelOn": [
+              "invoice.paid"
+            ],
+            "atHourIst": 10,
+            "offsetDays": 0,
+            "untilField": "invoice.dueDate"
+          }
+        },
+        {
+          "id": "check_due",
+          "type": "condition",
+          "label": "Still unpaid?",
+          "params": {
+            "op": "in",
+            "field": "invoice.status",
+            "value": [
+              "SENT",
+              "OVERDUE",
+              "PARTIALLY_PAID",
+              "DRAFT"
+            ]
+          }
+        },
+        {
+          "id": "due_day",
+          "type": "send_whatsapp",
+          "label": "Due-day reminder",
+          "params": {
+            "text": "Hi {{lead.name}}, your EMI of {{invoice.amount}} is due today. Please pay to avoid late charges. {{invoice.payLine}}"
+          }
+        }
+      ],
+      "edges": [
+        {
+          "to": "check_pre",
+          "from": "wait_pre"
+        },
+        {
+          "to": "pre_due",
+          "from": "check_pre",
+          "when": "true"
+        },
+        {
+          "to": "wait_due",
+          "from": "pre_due"
+        },
+        {
+          "to": "check_due",
+          "from": "wait_due"
+        },
+        {
+          "to": "due_day",
+          "from": "check_due",
+          "when": "true"
+        }
+      ],
+      "requiredApps": [
+        "whatsapp"
+      ]
+    },
+    {
+      "templateKey": "finance_loan_qualification",
+      "industries": [
+        "finance"
+      ],
+      "name": "Loan enquiry → eligibility questions + follow-ups",
+      "description": "New loan leads get asked loan amount, purpose, monthly income and employment type instantly, then follow-ups and a call task.",
+      "category": "SALES",
+      "trigger": {
+        "type": "event",
+        "event": "lead.created",
+        "filter": {
+          "sourceNotIn": [
+            "whatsapp_inbound",
+            "DISCOVERY",
+            "maps_search"
+          ]
+        }
+      },
+      "nodes": [
+        {
+          "id": "greet",
+          "type": "ai_message",
+          "label": "Instant WhatsApp greeting",
+          "params": {
+            "goal": "greet_and_qualify",
+            "instruction": "Thank {{lead.name}} for the loan enquiry to {{business.name}}. Ask loan amount needed, purpose, monthly income and whether salaried or self-employed. Do not promise approval or quote interest rates.",
+            "fallbackText": "Hi {{lead.name}}, thanks for your loan enquiry with {{business.name}}. To check eligibility, please share: loan amount, purpose, monthly income, and salaried or self-employed.",
+            "stopIfLeadStatusIn": [
+              "WON",
+              "CONVERTED",
+              "LOST"
+            ]
+          }
+        },
+        {
+          "id": "wait1",
+          "type": "wait",
+          "label": "Wait 4h",
+          "params": {
+            "hours": 4,
+            "cancelOn": [
+              "whatsapp.inbound",
+              "deal.won",
+              "deal.lost"
+            ]
+          }
+        },
+        {
+          "id": "nudge1",
+          "type": "ai_message",
+          "label": "Follow-up #1",
+          "params": {
+            "goal": "follow_up",
+            "instruction": "Remind {{lead.name}} that sharing the 4 details lets you check eligibility quickly. No promises on approval.",
+            "fallbackText": "Hi {{lead.name}}, share loan amount, purpose, income and job type, and we can check your eligibility quickly.",
+            "stopIfReplied": true,
+            "stopIfLeadStatusIn": [
+              "WON",
+              "CONVERTED",
+              "LOST",
+              "QUALIFIED",
+              "HOT"
+            ]
+          }
+        },
+        {
+          "id": "mark_follow_up",
+          "type": "update_lead",
+          "label": "Move to Follow-Up",
+          "params": {
+            "status": "FOLLOW_UP",
+            "onlyFrom": [
+              "NEW",
+              "AI_CHATTING"
+            ]
+          }
+        },
+        {
+          "id": "wait2",
+          "type": "wait",
+          "label": "Wait 1d",
+          "params": {
+            "hours": 24,
+            "cancelOn": [
+              "whatsapp.inbound",
+              "deal.won",
+              "deal.lost"
+            ]
+          }
+        },
+        {
+          "id": "nudge2",
+          "type": "ai_message",
+          "label": "Follow-up #2",
+          "params": {
+            "goal": "follow_up",
+            "instruction": "Offer a short call to explain the process and documents needed.",
+            "fallbackText": "Hi {{lead.name}}, would a 5-minute call help? We can explain the loan process and documents.",
+            "stopIfReplied": true,
+            "stopIfLeadStatusIn": [
+              "WON",
+              "CONVERTED",
+              "LOST",
+              "QUALIFIED",
+              "HOT"
+            ]
+          }
+        },
+        {
+          "id": "wait3",
+          "type": "wait",
+          "label": "Wait 2d",
+          "params": {
+            "hours": 48,
+            "cancelOn": [
+              "whatsapp.inbound",
+              "deal.won",
+              "deal.lost"
+            ]
+          }
+        },
+        {
+          "id": "nudge3",
+          "type": "ai_message",
+          "label": "Follow-up #3",
+          "params": {
+            "goal": "follow_up",
+            "instruction": "Polite final check-in, say you are available when they need funds.",
+            "fallbackText": "Hi {{lead.name}}, whenever you need the loan, reply here and {{business.name}} will help.",
+            "stopIfReplied": true,
+            "stopIfLeadStatusIn": [
+              "WON",
+              "CONVERTED",
+              "LOST",
+              "QUALIFIED",
+              "HOT"
+            ]
+          }
+        },
+        {
+          "id": "wait_final",
+          "type": "wait",
+          "label": "Wait 1d",
+          "params": {
+            "hours": 24,
+            "cancelOn": [
+              "whatsapp.inbound",
+              "deal.won",
+              "deal.lost"
+            ]
+          }
+        },
+        {
+          "id": "call_task",
+          "type": "create_task",
+          "label": "Call task for you",
+          "params": {
+            "body": "No reply on WhatsApp yet. A quick call usually closes it.",
+            "title": "Call {{lead.fullName}} — loan enquiry pending"
+          }
+        }
+      ],
+      "edges": [
+        {
+          "to": "wait1",
+          "from": "greet"
+        },
+        {
+          "to": "nudge1",
+          "from": "wait1"
+        },
+        {
+          "to": "mark_follow_up",
+          "from": "nudge1"
+        },
+        {
+          "to": "wait2",
+          "from": "mark_follow_up"
+        },
+        {
+          "to": "nudge2",
+          "from": "wait2"
+        },
+        {
+          "to": "wait3",
+          "from": "nudge2"
+        },
+        {
+          "to": "nudge3",
+          "from": "wait3"
+        },
+        {
+          "to": "wait_final",
+          "from": "nudge3"
+        },
+        {
+          "to": "call_task",
+          "from": "wait_final"
+        }
+      ],
+      "requiredApps": [
+        "whatsapp"
+      ]
+    },
+    {
+      "templateKey": "finance_overdue_escalation",
+      "industries": [
+        "finance"
+      ],
+      "name": "Overdue EMI → day 1, day 3, day 7 escalation",
+      "description": "Overdue EMIs get a polite reminder, a firm one on day 3, then a recovery call task for you on day 7.",
+      "category": "COLLECTIONS",
+      "trigger": {
+        "type": "event",
+        "event": "invoice.overdue"
+      },
+      "nodes": [
+        {
+          "id": "remind1",
+          "type": "send_whatsapp",
+          "label": "Polite reminder",
+          "params": {
+            "text": "Hi {{lead.name}}, your EMI of {{invoice.amount}} with {{business.name}} was due on {{invoice.dueDate}} and is now overdue. Please pay today. {{invoice.payLine}}"
+          }
+        },
+        {
+          "id": "wait1",
+          "type": "wait",
+          "label": "Wait 2d",
+          "params": {
+            "days": 2,
+            "cancelOn": [
+              "invoice.paid"
+            ]
+          }
+        },
+        {
+          "id": "check1",
+          "type": "condition",
+          "label": "Still unpaid?",
+          "params": {
+            "op": "in",
+            "field": "invoice.status",
+            "value": [
+              "SENT",
+              "OVERDUE",
+              "PARTIALLY_PAID",
+              "DRAFT"
+            ]
+          }
+        },
+        {
+          "id": "remind2",
+          "type": "send_whatsapp",
+          "label": "Firm reminder",
+          "params": {
+            "text": "Hi {{lead.name}}, your EMI of {{invoice.amount}} is still overdue. Late charges may apply as per your agreement. Please clear it now. {{invoice.payLine}}"
+          }
+        },
+        {
+          "id": "wait2",
+          "type": "wait",
+          "label": "Wait 4d",
+          "params": {
+            "days": 4,
+            "cancelOn": [
+              "invoice.paid"
+            ]
+          }
+        },
+        {
+          "id": "check2",
+          "type": "condition",
+          "label": "Still unpaid?",
+          "params": {
+            "op": "in",
+            "field": "invoice.status",
+            "value": [
+              "SENT",
+              "OVERDUE",
+              "PARTIALLY_PAID",
+              "DRAFT"
+            ]
+          }
+        },
+        {
+          "id": "call_task",
+          "type": "create_task",
+          "label": "Call to collect",
+          "params": {
+            "body": "Two WhatsApp reminders sent. Time for a personal call.",
+            "title": "Recovery call: {{lead.fullName}} — {{invoice.amount}} EMI overdue"
+          }
+        }
+      ],
+      "edges": [
+        {
+          "to": "wait1",
+          "from": "remind1"
+        },
+        {
+          "to": "check1",
+          "from": "wait1"
+        },
+        {
+          "to": "remind2",
+          "from": "check1",
+          "when": "true"
+        },
+        {
+          "to": "wait2",
+          "from": "remind2"
+        },
+        {
+          "to": "check2",
+          "from": "wait2"
+        },
+        {
+          "to": "call_task",
+          "from": "check2",
+          "when": "true"
+        }
+      ],
+      "requiredApps": [
+        "whatsapp"
+      ]
+    },
+    {
+      "templateKey": "retail_reorder_reminder",
+      "industries": [
+        "retail"
+      ],
+      "name": "Monthly re-order reminder",
+      "description": "25 days after a sale, Jeenu reminds the customer to re-order their regular items.",
+      "category": "RETENTION",
+      "trigger": {
+        "type": "event",
+        "event": "deal.won",
+        "repeat": true
+      },
+      "nodes": [
+        {
+          "id": "wait25",
+          "type": "wait",
+          "label": "Wait 25d",
+          "params": {
+            "days": 25
+          }
+        },
+        {
+          "id": "reorder",
+          "type": "ai_message",
+          "label": "Re-order nudge",
+          "params": {
+            "goal": "reorder",
+            "instruction": "Remind {{lead.name}} it has been about a month since their last purchase at {{business.name}} and offer to keep their regular items ready for pickup or home delivery.",
+            "fallbackText": "Hi {{lead.name}}, time to restock? Reply with your list and {{business.name}} will keep it ready for pickup or delivery."
+          }
+        }
+      ],
+      "edges": [
+        {
+          "to": "reorder",
+          "from": "wait25"
+        }
+      ],
+      "requiredApps": [
+        "whatsapp"
+      ]
+    },
+    {
+      "templateKey": "retail_weekend_offer",
+      "industries": [
+        "retail"
+      ],
+      "name": "Friday weekend-offer broadcast (needs your OK)",
+      "description": "Every Friday at 10 AM Jeenu drafts a weekend offer for recent customers. Nothing is sent until you approve.",
+      "category": "MARKETING",
+      "trigger": {
+        "type": "schedule",
+        "hourIst": 10,
+        "weekdays": [
+          5
+        ]
+      },
+      "nodes": [
+        {
+          "id": "broadcast",
+          "type": "broadcast_whatsapp",
+          "label": "Weekend offer to recent customers",
+          "params": {
+            "text": "Hi {{lead.name}}! This weekend at {{business.name}}: special offers on your favourite items. Reply YES and we will keep yours ready.",
+            "limit": 50,
+            "audience": "recent_customers"
+          }
+        }
+      ],
+      "edges": [],
+      "requiredApps": [
+        "whatsapp"
+      ]
+    }
+  ]
+}

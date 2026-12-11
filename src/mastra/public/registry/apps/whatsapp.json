@@ -1,0 +1,141 @@
+{
+  "appKey": "whatsapp",
+  "displayName": "WhatsApp Business",
+  "description": "Reply to customers, send offers and follow-ups from your WhatsApp Business number.",
+  "tagline": "AI replies & follow-ups on WhatsApp",
+  "logoUrl": "https://cdn.activepieces.com/pieces/whatsapp.png",
+  "category": "COMMUNICATION",
+  "featured": true,
+  "featuredRank": 2,
+  "aliases": ["whatsapp", "wa", "whatsapp business", "message", "whatsapp_cloud"],
+  "auth": {
+    "authType": "OAUTH2",
+    "authUrl": "https://www.facebook.com/v21.0/dialog/oauth",
+    "tokenUrl": "https://graph.facebook.com/v21.0/oauth/access_token",
+    "scopes": ["whatsapp_business_management", "whatsapp_business_messaging", "business_management"],
+    "clientIdEnv": "META_APP_ID",
+    "clientSecretEnv": "META_APP_SECRET",
+    "redirectUriEnv": "META_WA_REDIRECT_URI",
+    "extraAuthParams": { "config_id": "{{env.META_WA_CONFIG_ID}}" },
+    "postConnect": [
+      {
+        "id": "debug",
+        "method": "GET",
+        "url": "https://graph.facebook.com/v21.0/debug_token?input_token={{credentials.accessToken}}&access_token={{env.META_APP_ID}}|{{env.META_APP_SECRET}}",
+        "saveMetadata": { "wabaId": "data.granular_scopes[scope=whatsapp_business_management].target_ids.0" }
+      },
+      {
+        "id": "phones",
+        "method": "GET",
+        "url": "https://graph.facebook.com/v21.0/{{metadata.wabaId}}/phone_numbers?fields=id,display_phone_number,verified_name",
+        "auth": "bearer",
+        "account": { "externalAccountId": "data.0.id", "accountLabel": "data.0.verified_name" },
+        "saveMetadata": {
+          "phoneNumberId": "data.0.id",
+          "displayPhoneNumber": "data.0.display_phone_number",
+          "verifiedName": "data.0.verified_name"
+        }
+      }
+    ]
+  },
+  "webhookRouting": {
+    "metadataKeys": ["phoneNumberId"],
+    "field": "messages",
+    "routeValuePath": "metadata.phone_number_id",
+    "itemsPath": "messages",
+    "dedupePath": "id",
+    "leadSource": "whatsapp_inbound",
+    "fields": {
+      "name": "value.contacts.0.profile.name",
+      "phone": "item.from",
+      "text": "item.text.body|item.button.text|item.interactive.button_reply.title|item.interactive.list_reply.title|item.type"
+    }
+  },
+  "actions": [
+    {
+      "key": "send_text_message",
+      "name": "Send WhatsApp Message",
+      "description": "Send a text message to a customer on WhatsApp (within the 24-hour reply window).",
+      "requiresApproval": true,
+      "props": {
+        "to": { "type": "PHONE", "displayName": "Customer phone (with country code)", "required": true },
+        "message": { "type": "LONG_TEXT", "displayName": "Message", "required": true }
+      },
+      "steps": [
+        {
+          "id": "send",
+          "method": "POST",
+          "url": "https://graph.facebook.com/v21.0/{{metadata.phoneNumberId}}/messages",
+          "auth": "bearer",
+          "bodyType": "json",
+          "body": {
+            "messaging_product": "whatsapp",
+            "to": "{{inputs.to|digits}}",
+            "type": "text",
+            "text": { "body": "{{inputs.message}}" }
+          }
+        }
+      ],
+      "result": { "messageId": "{{steps.send.messages.0.id}}", "to": "{{inputs.to}}" },
+      "effects": ["record_outbound_message"]
+    },
+    {
+      "key": "send_template_message",
+      "name": "Send WhatsApp Template",
+      "description": "Send an approved WhatsApp template (works outside the 24-hour window).",
+      "requiresApproval": true,
+      "props": {
+        "to": { "type": "PHONE", "displayName": "Customer phone (with country code)", "required": true },
+        "templateName": { "type": "SHORT_TEXT", "displayName": "Template name", "required": true },
+        "languageCode": { "type": "SHORT_TEXT", "displayName": "Language code", "required": false, "defaultValue": "en" }
+      },
+      "steps": [
+        {
+          "id": "send",
+          "method": "POST",
+          "url": "https://graph.facebook.com/v21.0/{{metadata.phoneNumberId}}/messages",
+          "auth": "bearer",
+          "bodyType": "json",
+          "body": {
+            "messaging_product": "whatsapp",
+            "to": "{{inputs.to|digits}}",
+            "type": "template",
+            "template": { "name": "{{inputs.templateName}}", "language": { "code": "{{inputs.languageCode}}" } }
+          }
+        }
+      ],
+      "result": { "messageId": "{{steps.send.messages.0.id}}", "to": "{{inputs.to}}" }
+    },
+    {
+      "key": "list_message_templates",
+      "name": "List Templates",
+      "description": "List the WhatsApp message templates on this business account.",
+      "requiresApproval": false,
+      "props": {},
+      "steps": [
+        {
+          "id": "templates",
+          "method": "GET",
+          "url": "https://graph.facebook.com/v21.0/{{metadata.wabaId}}/message_templates?fields=name,status,language,category&limit=50",
+          "auth": "bearer"
+        }
+      ],
+      "result": { "templates": "{{steps.templates.data}}" }
+    }
+  ],
+  "liveDashboard": {
+    "sourceAction": "list_message_templates",
+    "listPath": "templates",
+    "section": { "id": "templates", "title": "Message templates", "emptyText": "No templates yet." },
+    "item": {
+      "id": "{{item.name}}",
+      "title": "{{item.name}}",
+      "subtitle": "{{item.category}} · {{item.language}}",
+      "statusBadge": "{{item.status}}"
+    },
+    "quickPrompts": [
+      { "label": "Reply to new chats", "prompt": "Show WhatsApp chats waiting for a reply" },
+      { "label": "Send an offer", "prompt": "Send a WhatsApp offer to my recent customers" }
+    ]
+  }
+}

@@ -1,0 +1,214 @@
+import { randomBytes } from 'node:crypto';
+import nodemailer from 'nodemailer';
+import { env, readEnv } from '../config/env';
+import { query, queryOne } from '../db/pool';
+import { randomOtp, safeEqual, sha256 } from '../lib/crypto';
+import { AppError } from '../lib/errors';
+import { signToken, verifyToken } from '../lib/jwt';
+import { listTenantsForProfile } from './tenants';
+
+const OTP_TTL_MS = 10 * 60_000;
+const OTP_MAX_ATTEMPTS = 5;
+const DEVICE_TTL_MS = 180 * 24 * 3600_000;
+
+export function serializeProfile(p: Record<string, any>) {
+  return {
+    id: p.id,
+    fullName: p.fullName,
+    phone: p.phone,
+    email: p.email,
+    emailVerified: p.emailVerified,
+    avatarUrl: p.avatarUrl,
+    preferredLanguage: p.preferredLanguage,
+    preferredTheme: p.preferredTheme,
+    platformRole: p.platformRole,
+    isActive: p.isActive,
+    createdAt: p.createdAt.toISOString(),
+    updatedAt: p.updatedAt.toISOString()
+  };
+}
+
+export async function getProfile(profileId: string) {
+  const row = await queryOne(`select * from "Profile" where id = $1`, [profileId]);
+  if (!row) throw AppError.notFound('Profile not found', 'PROFILE_NOT_FOUND');
+  return serializeProfile(row);
+}
+
+async function trustDevice(profileId: string, email: string, deviceId: string, provider: 'google' | 'email'): Promise<string> {
+  const token = randomBytes(32).toString('hex');
+  const expiresAt = new Date(Date.now() + DEVICE_TTL_MS);
+  const updated = await query(
+    `update "DeviceSession" set "profileId" = $1, provider = $4, "deviceTokenHash" = $5, "expiresAt" = $6, "isTrusted" = true,
+       "lastUsedAt" = now(), "updatedAt" = now()
+     where "deviceId" = $2 and lower(email) = lower($3) returning id`,
+    [profileId, deviceId, email, provider, sha256(token), expiresAt]
+  );
+  if (updated.length === 0) {
+    await query(
+      `insert into "DeviceSession" ("profileId", "deviceId", provider, "deviceTokenHash", email, "expiresAt", "isTrusted", "updatedAt")
+       values ($1, $2, $3, $4, $5, $6, true, now())`,
+      [profileId, deviceId, provider, sha256(token), email.toLowerCase(), expiresAt]
+    );
+  }
+  return token;
+}
+
+async function issueSession(profileId: string, device?: { deviceId?: string; email: string; provider: 'google' | 'email' }) {
+  const [profile, tenants] = await Promise.all([getProfile(profileId), listTenantsForProfile(profileId)]);
+  if (!profile.isActive) throw AppError.forbidden('This account is disabled', 'PROFILE_INACTIVE');
+  const deviceToken = device?.deviceId ? await trustDevice(profileId, device.email, device.deviceId, device.provider) : undefined;
+  return {
+    accessToken: signToken('access', profileId),
+    refreshToken: signToken('refresh', profileId),
+    ...(deviceToken ? { deviceToken } : {}),
+    profile,
+    tenants
+  };
+}
+
+async function findOrCreateProfile(params: { email: string; fullName: string; avatarUrl?: string | null; googleId?: string | null }) {
+  const email = params.email.trim().toLowerCase();
+  const existing = await queryOne<{ id: string }>(
+    `select id from "Profile" where ($2::text is not null and "googleId" = $2) or lower(email) = $1 order by ("googleId" = $2) desc nulls last limit 1`,
+    [email, params.googleId ?? null]
+  );
+  if (existing) {
+    await query(
+      `update "Profile" set "emailVerified" = true, "googleId" = coalesce("googleId", $2),
+         "avatarUrl" = coalesce("avatarUrl", $3), "updatedAt" = now() where id = $1`,
+      [existing.id, params.googleId ?? null, params.avatarUrl ?? null]
+    );
+    return existing.id;
+  }
+  const created = await queryOne<{ id: string }>(
+    `insert into "Profile" ("fullName", email, "emailVerified", "avatarUrl", "googleId", "updatedAt") values ($1, $2, true, $3, $4, now()) returning id`,
+    [params.fullName.slice(0, 120) || email.split('@')[0], email, params.avatarUrl ?? null, params.googleId ?? null]
+  );
+  return created!.id;
+}
+
+export async function googleLogin(idToken: string, deviceId?: string) {
+  if (!idToken) throw AppError.badRequest('Missing Google token', 'MISSING_ID_TOKEN');
+  const res = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`, { signal: AbortSignal.timeout(10_000) });
+  const info = (await res.json().catch(() => ({}))) as Record<string, string>;
+  const audiences = (readEnv('GOOGLE_CLIENT_ID') ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+  if (!res.ok || !info['email'] || (audiences.length > 0 && !audiences.includes(info['aud'] ?? ''))) {
+    throw AppError.unauthorized('Google sign-in failed. Please try again.', 'GOOGLE_TOKEN_INVALID');
+  }
+  if (info['email_verified'] !== 'true') throw AppError.unauthorized('Google email is not verified', 'GOOGLE_EMAIL_UNVERIFIED');
+  const profileId = await findOrCreateProfile({ email: info['email'], fullName: info['name'] ?? '', avatarUrl: info['picture'] ?? null, googleId: info['sub'] ?? null });
+  return issueSession(profileId, { deviceId, email: info['email'], provider: 'google' });
+}
+
+let mailer: nodemailer.Transporter | null = null;
+function getMailer(): nodemailer.Transporter | null {
+  const host = readEnv('SMTP_HOST');
+  if (!host) return null;
+  mailer ??= nodemailer.createTransport({
+    host,
+    port: Number(readEnv('SMTP_PORT') ?? 587),
+    secure: readEnv('SMTP_SECURE') === 'true',
+    auth: readEnv('SMTP_USER') ? { user: readEnv('SMTP_USER')!, pass: readEnv('SMTP_PASS') ?? '' } : undefined
+  });
+  return mailer;
+}
+
+const otpHash = (email: string, code: string) => sha256(`${email.toLowerCase()}:${code}`);
+
+export async function sendEmailOtp(rawEmail: string, deviceId?: string) {
+  const email = rawEmail?.trim().toLowerCase();
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw AppError.badRequest('Enter a valid email address', 'INVALID_EMAIL');
+  const recent = await queryOne<{ n: number }>(
+    `select count(*)::int as n from "EmailOtpSession" where email = $1 and "createdAt" > now() - interval '10 minutes'`,
+    [email]
+  );
+  if ((recent?.n ?? 0) >= 5) throw new AppError(429, 'OTP_RATE_LIMITED', 'Too many codes requested. Please wait a few minutes.');
+
+  const fixed = env.NODE_ENV !== 'production' ? env.DEV_FIXED_OTP : undefined;
+  const code = fixed ?? randomOtp(6);
+  const expiresAt = new Date(Date.now() + OTP_TTL_MS);
+  await query(`insert into "EmailOtpSession" (email, "deviceId", "otpHash", "expiresAt") values ($1, $2, $3, $4)`, [email, deviceId ?? null, otpHash(email, code), expiresAt]);
+
+  const transport = getMailer();
+  if (transport) {
+    await transport.sendMail({
+      from: readEnv('MAIL_FROM') ?? readEnv('SMTP_USER'),
+      to: email,
+      subject: `${code} is your Jeenora login code`,
+      text: `Your Jeenora login code is ${code}. It expires in 10 minutes.`
+    });
+  } else if (!fixed) {
+    throw AppError.unavailable('Email login is not configured on this server.', 'EMAIL_NOT_CONFIGURED');
+  }
+  return { sent: true, expiresAt: expiresAt.toISOString() };
+}
+
+export async function verifyEmailOtp(rawEmail: string, code: string, deviceId?: string) {
+  const email = rawEmail?.trim().toLowerCase();
+  if (!email || !code) throw AppError.badRequest('Email and code are required', 'OTP_REQUIRED');
+  const session = await queryOne<{ id: string; otpHash: string; attempts: number }>(
+    `select id, "otpHash", attempts from "EmailOtpSession" where email = $1 and "verifiedAt" is null and "expiresAt" > now()
+     order by "createdAt" desc limit 1`,
+    [email]
+  );
+  if (!session) throw AppError.badRequest('Code expired. Please request a new one.', 'OTP_EXPIRED');
+  if (session.attempts >= OTP_MAX_ATTEMPTS) throw new AppError(429, 'OTP_TOO_MANY_ATTEMPTS', 'Too many wrong attempts. Request a new code.');
+  if (!safeEqual(session.otpHash, otpHash(email, code.trim()))) {
+    await query(`update "EmailOtpSession" set attempts = attempts + 1 where id = $1`, [session.id]);
+    throw AppError.badRequest('Incorrect code', 'OTP_INVALID');
+  }
+  await query(`update "EmailOtpSession" set "verifiedAt" = now() where id = $1`, [session.id]);
+  const profileId = await findOrCreateProfile({ email, fullName: email.split('@')[0]! });
+  return issueSession(profileId, { deviceId, email, provider: 'email' });
+}
+
+export async function deviceLookup(deviceId: string) {
+  if (!deviceId) return { hasTrustedAccount: false as const };
+  const row = await queryOne<{ email: string; provider: string; fullName: string }>(
+    `select d.email, d.provider, p."fullName" from "DeviceSession" d join "Profile" p on p.id = d."profileId"
+     where d."deviceId" = $1 and d."isTrusted" and d."expiresAt" > now() and p."isActive" order by d."lastUsedAt" desc limit 1`,
+    [deviceId]
+  );
+  if (!row) return { hasTrustedAccount: false as const };
+  return { hasTrustedAccount: true as const, email: row.email, name: row.fullName, provider: row.provider === 'google' ? ('google' as const) : ('email' as const) };
+}
+
+export async function deviceLogin(payload: { deviceId?: string; email?: string; deviceToken?: string }) {
+  if (!payload.deviceId || !payload.email || !payload.deviceToken) throw AppError.badRequest('Missing device credentials', 'DEVICE_LOGIN_INVALID');
+  const row = await queryOne<{ id: string; profileId: string; deviceTokenHash: string }>(
+    `select id, "profileId", "deviceTokenHash" from "DeviceSession"
+     where "deviceId" = $1 and lower(email) = lower($2) and "isTrusted" and "expiresAt" > now() limit 1`,
+    [payload.deviceId, payload.email]
+  );
+  if (!row || !safeEqual(row.deviceTokenHash, sha256(payload.deviceToken))) {
+    throw AppError.unauthorized('This device is no longer trusted. Please sign in again.', 'DEVICE_NOT_TRUSTED');
+  }
+  await query(`update "DeviceSession" set "lastUsedAt" = now(), "updatedAt" = now() where id = $1`, [row.id]);
+  return issueSession(row.profileId);
+}
+
+export async function forgetDevice(payload: { deviceId?: string; email?: string }) {
+  if (!payload.deviceId) throw AppError.badRequest('Missing device id', 'DEVICE_ID_REQUIRED');
+  await query(`delete from "DeviceSession" where "deviceId" = $1 and ($2::text is null or lower(email) = lower($2))`, [payload.deviceId, payload.email ?? null]);
+  return { removed: true as const };
+}
+
+export async function refreshAccessToken(refreshToken: string) {
+  if (!refreshToken) throw AppError.unauthorized('Missing refresh token', 'INVALID_REFRESH_TOKEN');
+  const profileId = verifyToken('refresh', refreshToken);
+  const profile = await queryOne<{ isActive: boolean }>(`select "isActive" from "Profile" where id = $1`, [profileId]);
+  if (!profile?.isActive) throw AppError.unauthorized('Account not found or disabled', 'INVALID_REFRESH_TOKEN');
+  return { accessToken: signToken('access', profileId) };
+}
+
+export async function updateProfile(profileId: string, patch: Record<string, unknown>) {
+  const allowed = ['fullName', 'email', 'avatarUrl', 'preferredLanguage', 'preferredTheme', 'phone'];
+  const entries = Object.entries(patch).filter(([k, v]) => allowed.includes(k) && v !== undefined);
+  if (entries.length) {
+    await query(`update "Profile" set ${entries.map(([k], i) => `"${k}" = $${i + 2}`).join(', ')}, "updatedAt" = now() where id = $1`, [
+      profileId,
+      ...entries.map(([, v]) => v)
+    ]);
+  }
+  return getProfile(profileId);
+}
