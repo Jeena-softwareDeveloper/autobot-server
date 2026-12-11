@@ -64,6 +64,8 @@ export interface EnginePieceDefinition {
     metadata: Record<string, unknown>;
     accountLabel: string;
   }>;
+  /** Whether `autoCreate` can currently succeed (platform keys configured). Defaults to true. */
+  isAutoCreateAvailable?: () => Promise<boolean>;
   resolveAccountInfo?: (
     accessToken: string,
     extraMetadata?: Record<string, unknown>

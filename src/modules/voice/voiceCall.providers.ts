@@ -1,5 +1,6 @@
 import { env } from '../../config/env.js';
 import { AppError } from '../../utils/appError.js';
+import { getPlatformConfig } from '../platform/platformSettings.js';
 import type { VoiceCallContext } from './voiceCall.context.js';
 
 export type VoiceProviderKey = 'BOLNA' | 'SARVAM_EXOTEL';
@@ -72,35 +73,37 @@ export const voiceTransport = {
   send: defaultSend
 };
 
-export function managedVoiceConfigFromEnv(): VoiceProviderConfig | null {
+/** Platform-managed calling keys, set by the super admin in Platform Settings (env as fallback). */
+export async function managedVoiceConfig(): Promise<VoiceProviderConfig | null> {
+  const { voice } = await getPlatformConfig();
   const bolna: BolnaConfig | null =
-    env.BOLNA_API_KEY && env.BOLNA_AGENT_ID
+    voice.bolnaApiKey && voice.bolnaAgentId
       ? {
           provider: 'BOLNA',
-          apiKey: env.BOLNA_API_KEY,
-          agentId: env.BOLNA_AGENT_ID,
-          fromNumber: env.BOLNA_FROM_NUMBER ?? null,
+          apiKey: voice.bolnaApiKey,
+          agentId: voice.bolnaAgentId,
+          fromNumber: voice.bolnaFromNumber,
           baseUrl: env.BOLNA_API_BASE_URL
         }
       : null;
   const sarvam: SarvamExotelConfig | null =
-    env.SARVAM_API_KEY && env.EXOTEL_API_KEY && env.EXOTEL_TOKEN && env.EXOTEL_SID && env.EXOTEL_EXOPHONE
+    voice.sarvamApiKey && voice.exotelApiKey && voice.exotelToken && voice.exotelSid && voice.exophone
       ? {
           provider: 'SARVAM_EXOTEL',
-          sarvamApiKey: env.SARVAM_API_KEY,
-          exotelApiKey: env.EXOTEL_API_KEY,
-          exotelToken: env.EXOTEL_TOKEN,
-          exotelSid: env.EXOTEL_SID,
-          exophone: env.EXOTEL_EXOPHONE,
-          subdomain: env.EXOTEL_SUBDOMAIN,
-          voicebotAppId: env.EXOTEL_VOICEBOT_APP_ID ?? null
+          sarvamApiKey: voice.sarvamApiKey,
+          exotelApiKey: voice.exotelApiKey,
+          exotelToken: voice.exotelToken,
+          exotelSid: voice.exotelSid,
+          exophone: voice.exophone,
+          subdomain: voice.exotelSubdomain,
+          voicebotAppId: voice.exotelVoicebotAppId
         }
       : null;
 
-  if (env.VOICE_PROVIDER === 'bolna') {
+  if (voice.provider === 'bolna') {
     return bolna;
   }
-  if (env.VOICE_PROVIDER === 'sarvam_exotel') {
+  if (voice.provider === 'sarvam_exotel') {
     return sarvam;
   }
   return bolna ?? sarvam;

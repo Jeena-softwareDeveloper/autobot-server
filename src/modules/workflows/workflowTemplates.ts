@@ -298,9 +298,9 @@ export const WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
   {
     key: 'common_hot_lead_ai_call',
     industries: 'all',
-    name: 'Hot lead silent 2h → AI voice call',
+    name: 'Hot lead silent 2h → AI agent calls or replies',
     description:
-      'When a lead turns hot but does not reply on WhatsApp for 2 hours, Jeenu’s AI calls them in Tamil or English (9 AM – 8 PM only) and logs the outcome.',
+      'When a lead turns hot but goes quiet for 2 hours, Jeenu’s AI agent reads the chat and decides: answer their open question on WhatsApp, or AI-call them in Tamil or English (9 AM – 8 PM). If it cannot reach them, you get a call task.',
     category: 'SALES',
     requiredApps: ['whatsapp', 'ai_voice_call'],
     definition: {
@@ -308,18 +308,24 @@ export const WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
       nodes: [
         wait('wait2h', 'Wait 2h', { hours: 2, cancelOn: LEAD_WAIT_CANCEL }),
         {
-          id: 'ai_call',
-          type: 'ai_call',
-          label: 'AI voice call',
+          id: 'sales_agent',
+          type: 'ai_agent',
+          label: 'AI sales agent',
           params: {
-            objective:
-              '{{lead.name}} showed strong interest on WhatsApp but went quiet. Answer their questions, confirm what they need and book the next step.',
-            stopIfReplied: true,
-            stopIfLeadStatusIn: STOP_AFTER_SALE
+            instructions: [
+              '{{lead.name}} showed strong interest but has been quiet for 2 hours.',
+              '1. Read the lead context first.',
+              '2. If their last message asked something the business info answers, reply once on WhatsApp.',
+              '3. Otherwise place an AI voice call whose objective answers their questions, confirms what they need and books the next step.',
+              '4. If the call is not possible right now, create a task for the owner to call them.',
+              'Finish with a one-line summary; decision "yes" if you reached out, "no" if not.'
+            ].join('\n'),
+            builtins: ['get_lead_context', 'send_whatsapp_message', 'ai_voice_call', 'create_task'],
+            guards: { stopIfLeadStatusIn: STOP_AFTER_SALE }
           }
         }
       ],
-      edges: chain('wait2h', 'ai_call')
+      edges: chain('wait2h', 'sales_agent')
     }
   },
   {

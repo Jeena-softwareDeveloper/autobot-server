@@ -41,6 +41,7 @@ import {
   type WaitParams,
   type WorkflowNode
 } from './workflow.types.js';
+import { runAgentNode } from './workflowAgent.js';
 
 const AI_CALL_CLOSED_STATUSES = ['WON', 'CONVERTED', 'LOST'];
 
@@ -84,6 +85,8 @@ export interface RunContext {
     status: string;
   } | null;
   event: Record<string, unknown>;
+  /** Outputs of earlier steps in this run, keyed by node id. */
+  steps: Record<string, Record<string, unknown>>;
 }
 
 export type NodeOutcome =
@@ -199,7 +202,10 @@ export async function loadRunContext(run: {
           status: invoice.status
         }
       : null,
-    event: asRecord(ctx['data'])
+    event: asRecord(ctx['data']),
+    steps: Object.fromEntries(
+      Object.entries(asRecord(ctx['steps'])).map(([nodeId, output]) => [nodeId, asRecord(output)])
+    )
   };
 }
 
@@ -249,6 +255,19 @@ export function buildTemplateVars(ctx: RunContext): Record<string, string> {
     if (value === null || value === undefined) continue;
     if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
       vars[`event.${key}`] = String(value);
+    }
+  }
+  for (const [nodeId, output] of Object.entries(ctx.steps)) {
+    for (const [key, value] of Object.entries(output)) {
+      if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+        vars[`steps.${nodeId}.${key}`] = String(value);
+      } else if (value && typeof value === 'object' && !Array.isArray(value)) {
+        for (const [subKey, subValue] of Object.entries(value as Record<string, unknown>)) {
+          if (typeof subValue === 'string' || typeof subValue === 'number' || typeof subValue === 'boolean') {
+            vars[`steps.${nodeId}.${key}.${subKey}`] = String(subValue);
+          }
+        }
+      }
     }
   }
   return vars;
@@ -813,6 +832,14 @@ export async function executeWorkflowNode(
         return { kind: 'stop', status: 'FAILED', reason: `AI_CALL_FAILED: ${message.slice(0, 160)}` };
       }
     }
+
+    case 'ai_agent':
+      return runAgentNode(node, ctx, options, {
+        runInnerNode: (inner) => executeWorkflowNode(inner, ctx, { now }),
+        requestApproval: (summary, preview) => requestOwnerApproval(ctx, node, summary, preview),
+        interpolate: (text) => interpolate(text, vars),
+        customerLanguage: describeLanguage(ctx.tenant.preferredLanguage)
+      });
 
     default:
       return { kind: 'stop', status: 'FAILED', reason: `UNKNOWN_NODE_${String(node.type)}` };

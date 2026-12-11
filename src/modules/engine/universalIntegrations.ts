@@ -860,7 +860,21 @@ export class UniversalIntegrationsService {
       tenantMap.set(t.appKey.toLowerCase().replace(/-/g, '_'), t);
     }
 
-    return this.getAllMergedPieces().map((resolved) => {
+    const mergedPieces = this.getAllMergedPieces();
+    const autoCreateAvailable = new Map<string, boolean>();
+    await Promise.all(
+      mergedPieces.map(async (resolved) => {
+        if (resolved.kind !== 'curated' || !resolved.piece.autoCreate) {
+          return;
+        }
+        const available = resolved.piece.isAutoCreateAvailable
+          ? await resolved.piece.isAutoCreateAvailable().catch(() => false)
+          : true;
+        autoCreateAvailable.set(resolved.piece.appKey, available);
+      })
+    );
+
+    return mergedPieces.map((resolved) => {
       const piece = normalizeUnifiedPieceMetadata(resolved);
       const canonical = piece.appKey.toLowerCase().replace(/-/g, '_');
       const providerCfg =
@@ -908,7 +922,7 @@ export class UniversalIntegrationsService {
         suggestionRank: suggestedRank ?? null,
         isCore: resolved.kind === 'curated',
         tagline: resolved.kind === 'curated' ? resolved.piece.tagline ?? null : null,
-        supportsAutoCreate: resolved.kind === 'curated' && Boolean(resolved.piece.autoCreate),
+        supportsAutoCreate: autoCreateAvailable.get(piece.appKey) === true,
         connected,
         skillEnabled,
         externalAccountId,

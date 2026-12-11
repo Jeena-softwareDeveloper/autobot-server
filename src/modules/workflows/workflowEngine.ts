@@ -8,6 +8,7 @@ import { istDateAsUtcDate, istParts } from './istTime.js';
 import { ensureWorkflowTablesOnce } from './workflow.schema.js';
 import {
   WORKFLOW_QUEUE_NAMES,
+  asRecord,
   parseWorkflowDefinition,
   type WorkflowDefinition,
   type WorkflowEventFilter,
@@ -63,6 +64,29 @@ function stepStatusFor(outcome: NodeOutcome): string {
     case 'stop':
       return outcome.status === 'FAILED' ? 'FAILED' : 'STOPPED';
   }
+}
+
+type TemplateValue = string | number | boolean;
+
+/** Keeps the parts of a step output later steps can reference as {{steps.<nodeId>.<key>}}. */
+function templateValuesFrom(output: Record<string, unknown> | undefined): Record<string, unknown> | null {
+  if (!output) return null;
+  const isTemplateValue = (value: unknown): value is TemplateValue =>
+    typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean';
+  const clip = (value: TemplateValue): TemplateValue => (typeof value === 'string' ? value.slice(0, 2000) : value);
+  const values: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(output)) {
+    if (isTemplateValue(value)) {
+      values[key] = clip(value);
+    } else if (value && typeof value === 'object' && !Array.isArray(value)) {
+      const nested: Record<string, TemplateValue> = {};
+      for (const [subKey, subValue] of Object.entries(value as Record<string, unknown>).slice(0, 20)) {
+        if (isTemplateValue(subValue)) nested[subKey] = clip(subValue);
+      }
+      if (Object.keys(nested).length > 0) values[key] = nested;
+    }
+  }
+  return Object.keys(values).length > 0 ? values : null;
 }
 
 class WorkflowEngine {
@@ -333,8 +357,22 @@ class WorkflowEngine {
       switch (outcome.kind) {
         case 'next': {
           currentId = pickNextNodeId(def, node.id, outcome.branch);
-          if (currentId) {
-            await prisma.workflowRun.update({ where: { id: run.id }, data: { currentNodeId: currentId } });
+          const stepValues = outcome.skipped ? null : templateValuesFrom(outcome.output);
+          if (stepValues) {
+            const context = asRecord(run.contextJson);
+            run.contextJson = {
+              ...context,
+              steps: { ...asRecord(context['steps']), [node.id]: stepValues }
+            } as Prisma.JsonValue;
+          }
+          if (currentId || stepValues) {
+            await prisma.workflowRun.update({
+              where: { id: run.id },
+              data: {
+                ...(currentId ? { currentNodeId: currentId } : {}),
+                ...(stepValues ? { contextJson: run.contextJson as Prisma.InputJsonValue } : {})
+              }
+            });
           }
           continue;
         }

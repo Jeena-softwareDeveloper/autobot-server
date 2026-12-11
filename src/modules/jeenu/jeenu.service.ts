@@ -5,12 +5,23 @@ import {
 } from '../engine/agentOrchestrator.js';
 import { getCompiledPieceMeta } from '../engine/compiledPieceLoader.js';
 import { getEnginePiece } from '../engine/pieces/index.js';
+import { extractKnowledgeContentFromFile } from '../../integrations/knowledgeExtractor.js';
+import {
+  describeFileWithGemini,
+  GEMINI_INLINE_MAX_BYTES,
+  isGeminiConfigured
+} from '../../lib/gemini.js';
+import { storageService } from '../storage/storage.service.js';
 import { jeenuRepository } from './jeenu.repository.js';
 import type {
   JeenuApproveInput,
   JeenuChatInput,
   JeenuRecordHistoryInput
 } from './jeenu.validation.js';
+
+const IMAGE_MESSAGE_PREFIX = '📷 Photo';
+const ATTACHMENT_ONLY_PROMPT =
+  'I shared a file. Tell me what it shows and how it helps my business.';
 
 export type JeenuChatResponse = OrchestratorRunResult & {
   sessionId: string;
@@ -84,18 +95,23 @@ export class JeenuService {
       );
     }
 
+    const attachment = await this.readChatAttachment(tenantId, input);
+
     const result = await agentOrchestrator.runChat({
       tenantId,
       profileId,
-      message: input.message,
-      history: resolvedHistory
+      message: input.message || (attachment ? ATTACHMENT_ONLY_PROMPT : ''),
+      history: resolvedHistory,
+      attachmentDescription: attachment?.description
     });
 
     const saved = await jeenuRepository.appendChatExchange({
       tenantId,
       profileId,
       sessionId: input.sessionId,
-      userText: input.message,
+      userText: attachment
+        ? `${attachment.label}${input.message ? `\n${input.message}` : ''}`
+        : input.message,
       replyText: result.replyText,
       intent: result.intent,
       uiWidget: result.uiWidget
@@ -108,6 +124,47 @@ export class JeenuService {
       sessionId: saved.sessionId,
       userMessageId: saved.userMessageId,
       assistantMessageId: saved.assistantMessageId
+    };
+  }
+
+  /** Photos are read and discarded; documents come from tenant storage (FTP). */
+  private async readChatAttachment(
+    tenantId: string,
+    input: JeenuChatInput
+  ): Promise<{ label: string; description: string } | null> {
+    if (input.image) {
+      const description = await describeFileWithGemini({
+        tenantId,
+        file: input.image,
+        userQuestion: input.message
+      });
+      return { label: IMAGE_MESSAGE_PREFIX, description };
+    }
+    if (!input.documentFileId) {
+      return null;
+    }
+
+    const { file, buffer } = await storageService.readFile(tenantId, input.documentFileId);
+    const label = `📄 ${file.fileName}`;
+    const mime = file.mimeType.toLowerCase();
+    const geminiReadable = mime === 'application/pdf' || mime.startsWith('image/');
+    if (geminiReadable && buffer.length <= GEMINI_INLINE_MAX_BYTES && (await isGeminiConfigured())) {
+      const description = await describeFileWithGemini({
+        tenantId,
+        file: { base64: buffer.toString('base64'), mimeType: mime },
+        userQuestion: input.message
+      });
+      return { label, description: `File name: ${file.fileName}\n${description}` };
+    }
+
+    const extracted = await extractKnowledgeContentFromFile({
+      buffer,
+      fileName: file.fileName,
+      mimeType: file.mimeType
+    });
+    return {
+      label,
+      description: `File name: ${file.fileName}\nExtracted text:\n${extracted.rawContent.slice(0, 20_000)}`
     };
   }
 

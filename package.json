@@ -16,6 +16,7 @@
     "audit:apps": "tsx src/scripts/auditIntegrations.ts",
     "test:v1-pipeline": "tsx src/scripts/testV1Pipeline.ts",
     "test:blueprint": "tsx src/scripts/testBlueprint.ts",
+    "test:workflow-agent": "tsx src/scripts/testWorkflowAgent.ts",
     "test:chat-reset": "tsx src/scripts/testChatReset.ts",
     "test:stage1": "tsx scripts/test-stage1.ts"
   },
@@ -34,6 +35,7 @@
     "@prisma/client": "^6.6.0",
     "@types/pdf-parse": "^1.1.5",
     "ajv": "^8.20.0",
+    "basic-ftp": "^6.2.6",
     "bcryptjs": "^3.0.3",
     "csv-parse": "^7.0.3",
     "dayjs": "^1.11.23",

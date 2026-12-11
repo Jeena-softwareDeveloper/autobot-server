@@ -2,6 +2,8 @@ import type { KnowledgeDocType } from '@prisma/client';
 import { prisma } from '../../config/prisma.js';
 import { enqueueKnowledgeIngest } from '../../config/queue.js';
 import { extractKnowledgeContentFromFile } from '../../integrations/knowledgeExtractor.js';
+import { isFtpStorageConfigured } from '../../lib/ftpStorage.js';
+import { storageService } from '../storage/storage.service.js';
 import { AppError } from '../../utils/appError.js';
 import {
   buildCursorPage,
@@ -112,13 +114,32 @@ export class KnowledgeService {
       select: { businessName: true, businessCategory: true }
     });
 
-    const extracted = await extractKnowledgeContentFromFile({
-      buffer: file.buffer,
-      fileName: file.fileName,
-      mimeType: file.mimeType,
-      titleHint: file.title,
-      businessName: tenant?.businessName
-    });
+    // Photos are read once and discarded; only documents keep their original in tenant storage.
+    const storedFile =
+      !file.mimeType.toLowerCase().startsWith('image/') && (await isFtpStorageConfigured())
+        ? await storageService.saveFile(tenantId, {
+          buffer: file.buffer,
+          fileName: file.fileName,
+          mimeType: file.mimeType,
+          source: 'KNOWLEDGE'
+        })
+        : null;
+
+    let extracted: Awaited<ReturnType<typeof extractKnowledgeContentFromFile>>;
+    try {
+      extracted = await extractKnowledgeContentFromFile({
+        buffer: file.buffer,
+        fileName: file.fileName,
+        mimeType: file.mimeType,
+        titleHint: file.title,
+        businessName: tenant?.businessName
+      });
+    } catch (error) {
+      if (storedFile) {
+        await storageService.deleteFiles(tenantId, { fileId: storedFile.id }).catch(() => undefined);
+      }
+      throw error;
+    }
 
     const cleanFileBase = file.fileName.replace(/\.[^.]+$/, '').trim();
     const resolvedTitle = (file.title?.trim() || cleanFileBase || 'Uploaded File').slice(0, 190);
@@ -136,6 +157,9 @@ export class KnowledgeService {
         resolvedSkillId: null
       }
     );
+    if (storedFile) {
+      await storageService.linkKnowledgeDocument(tenantId, storedFile.id, document.id);
+    }
 
     const [jobId, extractedSkills] = await Promise.all([
       enqueueKnowledgeIngest({
@@ -190,6 +214,9 @@ export class KnowledgeService {
     if (deletedCount === 0) {
       throw AppError.notFound('Knowledge document not found', 'DOCUMENT_NOT_FOUND');
     }
+    await storageService
+      .deleteFiles(tenantId, { knowledgeDocumentId: documentId })
+      .catch(() => undefined);
     return { deleted: true };
   }
 }

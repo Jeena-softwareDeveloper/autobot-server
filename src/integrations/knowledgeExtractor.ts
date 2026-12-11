@@ -4,6 +4,7 @@ import { PDFParse } from 'pdf-parse';
 import { createWorker } from 'tesseract.js';
 import * as XLSX from 'xlsx';
 import { logger } from '../config/logger.js';
+import { isGeminiConfigured, transcribeFileWithGemini } from '../lib/gemini.js';
 import { AppError } from '../utils/appError.js';
 
 export interface ExtractKnowledgeFileInput {
@@ -55,7 +56,29 @@ async function extractTextWithTesseract(buffer: Buffer): Promise<string | null> 
   }
 }
 
+async function transcribeWithGeminiSafe(
+  buffer: Buffer,
+  mimeType: string,
+  fileName: string
+): Promise<string | null> {
+  if (!(await isGeminiConfigured())) {
+    return null;
+  }
+  try {
+    const text = await transcribeFileWithGemini({ buffer, mimeType });
+    return text ? normalizeExtractedText(text) : null;
+  } catch (error) {
+    logger.warn({ err: error, fileName }, 'Gemini transcription failed');
+    return null;
+  }
+}
+
 async function extractTextFromImage(input: ExtractKnowledgeFileInput): Promise<string> {
+  const mimeType = input.mimeType.toLowerCase().startsWith('image/') ? input.mimeType : 'image/jpeg';
+  const geminiText = await transcribeWithGeminiSafe(input.buffer, mimeType, input.fileName);
+  if (geminiText && geminiText.length >= 4) {
+    return geminiText;
+  }
   try {
     const ocrText = await extractTextWithTesseract(input.buffer);
     if (ocrText) {
@@ -74,12 +97,16 @@ async function extractTextFromImage(input: ExtractKnowledgeFileInput): Promise<s
   );
 }
 
-async function extractTextFromPdf(buffer: Buffer): Promise<string> {
+async function extractTextFromPdf(buffer: Buffer, fileName: string): Promise<string> {
   const parser = new PDFParse({ data: buffer });
   try {
     const result = await parser.getText();
     const cleaned = normalizeExtractedText(result.text ?? '');
     if (cleaned.length < 10) {
+      const scannedText = await transcribeWithGeminiSafe(buffer, 'application/pdf', fileName);
+      if (scannedText && scannedText.length >= 10) {
+        return scannedText;
+      }
       throw AppError.badRequest(
         'This PDF appears to be a scanned image without selectable text. Please take a photo or upload screenshots of the pages so AI can read it.',
         'PDF_EMPTY_TEXT'
@@ -155,7 +182,7 @@ export async function extractKnowledgeContentFromFile(
   }
 
   if (mime === 'application/pdf' || PDF_EXTS.has(ext)) {
-    const rawContent = await extractTextFromPdf(input.buffer);
+    const rawContent = await extractTextFromPdf(input.buffer, input.fileName);
     return { rawContent, detectedKind: 'pdf' };
   }
 

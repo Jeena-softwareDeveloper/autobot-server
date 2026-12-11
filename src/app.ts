@@ -32,6 +32,7 @@ import {
 } from './modules/engine/engine.routes.js';
 import { diagnosticsRoutes } from './modules/engine/diagnostics.routes.js';
 import { knowledgeRoutes } from './modules/tenants/knowledge.routes.js';
+import { storageRoutes } from './modules/storage/storage.routes.js';
 import { tenantSkillsRoutes } from './modules/tenants/skills.routes.js';
 import {
   singularTenantOnboardingRoutes,
@@ -228,6 +229,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(tenantRoutes, { prefix: '/api/v1/tenants' });
   await app.register(singularTenantOnboardingRoutes, { prefix: '/api/v1/tenant' });
   await app.register(knowledgeRoutes, { prefix: '/api/v1/tenants/knowledge' });
+  await app.register(storageRoutes, { prefix: '/api/v1/storage' });
   await app.register(tenantSkillsRoutes, { prefix: '/api/v1/tenants/skills' });
   await app.register(leadRoutes, { prefix: '/api/v1/leads' });
   await app.register(inboxRoutes, { prefix: '/api/v1/inbox' });

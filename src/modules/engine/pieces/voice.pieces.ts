@@ -20,6 +20,7 @@ export const aiVoiceCallPiece: EnginePieceDefinition = {
     { key: 'fromNumber', label: 'Caller ID number (optional)', required: false, placeholder: '+9180XXXXXXXX' }
   ],
   autoCreate: async () => (await loadVoiceService()).managedActivationMetadata(),
+  isAutoCreateAvailable: async () => (await loadVoiceService()).isManagedCallingAvailable(),
   actions: [
     {
       key: 'call_lead',

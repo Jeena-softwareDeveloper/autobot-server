@@ -67,6 +67,7 @@ export async function jeenuRoutes(app: FastifyInstance): Promise<void> {
     authenticatedApp.post(
       '/chat',
       {
+        bodyLimit: 8 * 1024 * 1024,
         preHandler: [validateRequest({ body: jeenuChatBodySchema })]
       },
       jeenuController.chat.bind(jeenuController)

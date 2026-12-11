@@ -25,7 +25,8 @@ export interface AgentUiWidget {
     | 'ACTION_IDEAS'
     | 'TASK_MENU'
     | 'GUIDED_QUESTIONS'
-    | 'GENERATIVE_UI';
+    | 'GENERATIVE_UI'
+    | 'GENERATED_IMAGE';
   data: Record<string, unknown>;
 }
 

@@ -158,6 +158,30 @@ ${BUSINESS_INTAKE_SQL}
     CONSTRAINT "AppLiveSnapshot_pkey" PRIMARY KEY ("tenantId", "appKey"),
     CONSTRAINT "AppLiveSnapshot_tenantId_fkey" FOREIGN KEY ("tenantId") REFERENCES "Tenant"("id") ON DELETE CASCADE ON UPDATE CASCADE
   );
+
+  CREATE TABLE IF NOT EXISTS "StoredFile" (
+    "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+    "tenantId" UUID NOT NULL,
+    "source" TEXT NOT NULL,
+    "fileName" TEXT NOT NULL,
+    "mimeType" TEXT NOT NULL,
+    "sizeBytes" INTEGER NOT NULL,
+    "remotePath" TEXT NOT NULL,
+    "knowledgeDocumentId" UUID,
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT "StoredFile_pkey" PRIMARY KEY ("id"),
+    CONSTRAINT "StoredFile_tenantId_fkey" FOREIGN KEY ("tenantId") REFERENCES "Tenant"("id") ON DELETE CASCADE ON UPDATE CASCADE
+  );
+  CREATE INDEX IF NOT EXISTS "StoredFile_tenantId_createdAt_idx" ON "StoredFile"("tenantId", "createdAt" DESC);
+  CREATE INDEX IF NOT EXISTS "StoredFile_knowledgeDocumentId_idx" ON "StoredFile"("knowledgeDocumentId");
+
+  CREATE TABLE IF NOT EXISTS "PlatformSetting" (
+    "key" TEXT NOT NULL,
+    "valueEncrypted" TEXT NOT NULL,
+    "updatedByProfileId" UUID,
+    "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT "PlatformSetting_pkey" PRIMARY KEY ("key")
+  );
 `;
 
 let ensureWorkflowTablesPromise: Promise<void> | null = null;

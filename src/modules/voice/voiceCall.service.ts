@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { env } from '../../config/env.js';
+import { getPlatformConfig } from '../platform/platformSettings.js';
 import { logger } from '../../config/logger.js';
 import { pgPool, prisma } from '../../config/prisma.js';
 import { AppError } from '../../utils/appError.js';
@@ -22,7 +23,7 @@ import {
 import {
   byokVoiceConfig,
   dispatchProviderCall,
-  managedVoiceConfigFromEnv,
+  managedVoiceConfig,
   type VoiceProviderConfig
 } from './voiceCall.providers.js';
 import { ensureVoiceTablesOnce } from './voiceCall.schema.js';
@@ -139,7 +140,7 @@ class VoiceCallService {
       });
     }
     if (creds.metadata['mode'] === 'MANAGED') {
-      const managed = managedVoiceConfigFromEnv();
+      const managed = await managedVoiceConfig();
       if (!managed) {
         throw new AppError(503, 'MANAGED_VOICE_UNAVAILABLE', 'Managed AI calling is not configured on this server', {
           hint: 'Ask the platform admin to add Bolna or Sarvam + Exotel keys.',
@@ -159,8 +160,12 @@ class VoiceCallService {
   }
 
   /** Validates platform keys and returns the metadata for a 1-tap managed connection. */
-  managedActivationMetadata(): { metadata: Record<string, unknown>; accountLabel: string } {
-    const managed = managedVoiceConfigFromEnv();
+  async isManagedCallingAvailable(): Promise<boolean> {
+    return (await managedVoiceConfig()) !== null;
+  }
+
+  async managedActivationMetadata(): Promise<{ metadata: Record<string, unknown>; accountLabel: string }> {
+    const managed = await managedVoiceConfig();
     if (!managed) {
       throw new AppError(503, 'MANAGED_VOICE_UNAVAILABLE', 'Managed AI calling is not configured on this server', {
         hint: 'Ask the platform admin to add Bolna or Sarvam + Exotel keys.',
@@ -403,10 +408,10 @@ class VoiceCallService {
     if (!call) {
       throw AppError.notFound('Unknown AI call', 'AI_CALL_NOT_FOUND');
     }
+    const webhookSecret = (await getPlatformConfig()).voice.webhookSecret;
     const authorized =
       Boolean(token) &&
-      (safeEqual(token!, call.webhookToken) ||
-        (env.VOICE_WEBHOOK_SECRET ? safeEqual(token!, env.VOICE_WEBHOOK_SECRET) : false));
+      (safeEqual(token!, call.webhookToken) || (webhookSecret ? safeEqual(token!, webhookSecret) : false));
     if (!authorized) {
       throw AppError.unauthorized('Invalid voice webhook token', 'VOICE_WEBHOOK_UNAUTHORIZED');
     }

@@ -280,6 +280,7 @@ model Tenant {
   blueprint          TenantBlueprint?
   aiSuggestions      AiSuggestion[]
   appLiveSnapshots   AppLiveSnapshot[]
+  storedFiles        StoredFile[]
 
   @@index([ownerProfileId])
   @@index([currentPlanId])
@@ -1045,4 +1046,28 @@ model AppLiveSnapshot {
   tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
 
   @@id([tenantId, appKey])
+}
+
+model StoredFile {
+  id                  String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId            String   @db.Uuid
+  source              String
+  fileName            String
+  mimeType            String
+  sizeBytes           Int
+  remotePath          String
+  knowledgeDocumentId String?  @db.Uuid
+  createdAt           DateTime @default(now())
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, createdAt(sort: Desc)])
+  @@index([knowledgeDocumentId])
+}
+
+model PlatformSetting {
+  key                String   @id
+  valueEncrypted     String
+  updatedByProfileId String?  @db.Uuid
+  updatedAt          DateTime @default(now())
 }

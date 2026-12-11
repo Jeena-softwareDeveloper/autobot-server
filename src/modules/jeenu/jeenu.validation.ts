@@ -5,11 +5,29 @@ export const jeenuChatMessageSchema = z.object({
   text: z.string().trim().min(1).max(2000)
 });
 
-export const jeenuChatBodySchema = z.object({
-  message: z.string().trim().min(1).max(2000),
-  sessionId: z.string().uuid().optional(),
-  history: z.array(jeenuChatMessageSchema).max(12).optional().default([])
+export const JEENU_CHAT_IMAGE_MAX_BASE64_CHARS = 6_000_000;
+
+export const jeenuChatImageSchema = z.object({
+  base64: z
+    .string()
+    .min(100)
+    .max(JEENU_CHAT_IMAGE_MAX_BASE64_CHARS)
+    .regex(/^[A-Za-z0-9+/=\r\n]+$/, 'Image must be base64 encoded'),
+  mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif'])
 });
+
+export const jeenuChatBodySchema = z
+  .object({
+    message: z.string().trim().max(2000).optional().default(''),
+    sessionId: z.string().uuid().optional(),
+    history: z.array(jeenuChatMessageSchema).max(12).optional().default([]),
+    image: jeenuChatImageSchema.optional(),
+    documentFileId: z.string().uuid().optional()
+  })
+  .refine((body) => body.message.length > 0 || Boolean(body.image) || Boolean(body.documentFileId), {
+    message: 'Message, image or document is required',
+    path: ['message']
+  });
 
 export const jeenuHistoryQuerySchema = z.object({
   sessionId: z.string().uuid().optional(),
