@@ -4,6 +4,7 @@ import { pool } from '../db/pool';
 import { errorResponse, ok, requireAuth, requireTenant, type AppEnv } from './core';
 import { authRoutes, profileRoutes } from './routes/auth';
 import { integrationRoutes, oauthCallbackRoutes } from './routes/integrations';
+import { privacyRoutes } from './routes/privacy';
 import { webhookRoutes } from './routes/webhooks';
 import { workspaceRoutes } from './routes/workspace';
 
@@ -47,5 +48,6 @@ export const restApp = new Hono()
   .use('*', cors({ origin: '*', allowHeaders: ['Authorization', 'Content-Type', 'x-tenant-id'], allowMethods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'] }))
   .route(API_PREFIX, api)
   .route('/', webhookRoutes)
+  .route('/', privacyRoutes)
   .notFound((c) => c.json({ success: false, error: { code: 'NOT_FOUND', message: `No route for ${c.req.method} ${c.req.path}` } }, 404))
   .onError((error, c) => errorResponse(c, error));
