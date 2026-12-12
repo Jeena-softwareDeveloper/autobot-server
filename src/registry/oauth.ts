@@ -32,7 +32,8 @@ export async function buildAuthorizationUrl(app: AppDefinition, tenantId: string
       'OAUTH_CLIENT_NOT_CONFIGURED'
     );
   }
-  const separator = app.auth.scopeSeparator ?? (app.auth.authUrl.includes('facebook.com') ? ',' : ' ');
+  const isFacebook = app.auth.authUrl.includes('facebook.com');
+  const separator = app.auth.scopeSeparator ?? (isFacebook ? ',' : ' ');
   const extra = render(app.auth.extraAuthParams ?? {}, { env: process.env }) as Record<string, string>;
   const url = new URL(app.auth.authUrl);
   const params: Record<string, string> = {
@@ -42,9 +43,24 @@ export async function buildAuthorizationUrl(app: AppDefinition, tenantId: string
     state: signState({ tenantId, profileId, appKey: app.appKey }),
     ...extra
   };
-  const scopes = scopesFor(app);
-  if (scopes.length > 0) params['scope'] = scopes.join(separator);
-  for (const [k, v] of Object.entries(params)) url.searchParams.set(k, String(v));
+
+  // Facebook Login for Business: when a config_id is present, scopes come from that
+  // configuration. Sending `scope` alongside it conflicts; match the working server
+  // by requiring response_type=code via override_default_response_type=true.
+  const configId = typeof params['config_id'] === 'string' ? params['config_id'].trim() : '';
+  if (isFacebook && configId) {
+    params['config_id'] = configId;
+    params['override_default_response_type'] = 'true';
+    delete params['scope'];
+  } else {
+    const scopes = scopesFor(app);
+    if (scopes.length > 0) params['scope'] = scopes.join(separator);
+  }
+
+  for (const [k, v] of Object.entries(params)) {
+    if (v === undefined || v === null || String(v).length === 0) continue;
+    url.searchParams.set(k, String(v));
+  }
   return url.toString();
 }
 
@@ -129,5 +145,9 @@ export async function completeOAuthCallback(params: { code?: string; state?: str
 }
 
 export function appDeepLink(query: Record<string, string>): string {
+  // Older app builds read `provider`; newer ones also accept `appKey`.
+  if (query['appKey'] && !query['provider']) {
+    query = { ...query, provider: query['appKey'] };
+  }
   return `${env.APP_DEEP_LINK_SCHEME}://oauth/callback?${new URLSearchParams(query).toString()}`;
 }

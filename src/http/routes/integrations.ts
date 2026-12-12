@@ -10,7 +10,9 @@ import { body, ok, type AppEnv } from '../core';
 
 /** Old `/tenants/oauth/:provider` names (META_ADS, WHATSAPP_CLOUD) resolve through app keys and aliases. */
 function appKeyForProvider(provider: string): string {
-  const p = provider.toLowerCase();
+  const p = provider.toLowerCase().replace(/-/g, '_');
+  if (p === 'meta_ads' || p === 'metaads') return 'meta_ads';
+  if (p === 'whatsapp_cloud' || p === 'whatsapp' || p === 'wa') return 'whatsapp';
   const app = [...getBaseApps().values()].find((a) => a.appKey === p || a.aliases.includes(p));
   if (!app) throw AppError.notFound(`Unknown provider ${provider}`, 'PROVIDER_NOT_FOUND');
   return app.appKey;
@@ -20,7 +22,7 @@ async function oauthCallback(c: Context) {
   const q = c.req.query();
   try {
     const { appKey } = await completeOAuthCallback({ code: q['code'], state: q['state'], error: q['error_description'] ?? q['error'] });
-    return c.redirect(appDeepLink({ status: 'connected', appKey }), 302);
+    return c.redirect(appDeepLink({ status: 'connected', appKey, provider: appKey }), 302);
   } catch (error) {
     return c.redirect(appDeepLink({ status: 'error', reason: errorMessage(error).slice(0, 200) }), 302);
   }

@@ -25,6 +25,7 @@ import { buildCatalog, getBaseApps } from '../src/registry/appRegistry';
 import { prepareAppAction } from '../src/registry/chatActions';
 import { listConnections, saveConnection } from '../src/registry/connections';
 import { isExecutable } from '../src/registry/executor';
+import { buildAuthorizationUrl } from '../src/registry/oauth';
 
 const keep = process.argv.includes('--keep');
 const results: Array<{ section: string; name: string; ok: boolean; detail?: string; soft?: boolean }> = [];
@@ -95,6 +96,44 @@ async function main() {
     check('Tenant routes reject missing token', unauth.status === 401, `HTTP ${unauth.status}`);
     const noTenant = await http('/tenants/mine', {}, false);
     check('Profile routes work without a tenant header', noTenant.status === 200, `HTTP ${noTenant.status}`);
+
+    // ------------------------------------------------------------------
+    heading('1b. Meta Login for Business OAuth URL parity');
+    const metaApp = getBaseApps().get('meta_ads');
+    const waApp = getBaseApps().get('whatsapp');
+    if (metaApp && process.env.META_APP_ID && process.env.META_APP_SECRET && process.env.META_ADS_CONFIG_ID) {
+      const metaUrl = new URL(await buildAuthorizationUrl(metaApp, tenantId, profileId));
+      check('Meta Ads uses facebook dialog/oauth', metaUrl.hostname.includes('facebook.com') && metaUrl.pathname.includes('/dialog/oauth'), metaUrl.origin + metaUrl.pathname);
+      check('Meta Ads passes config_id', metaUrl.searchParams.get('config_id') === process.env.META_ADS_CONFIG_ID, metaUrl.searchParams.get('config_id') ?? 'missing');
+      check('Meta Ads passes override_default_response_type=true', metaUrl.searchParams.get('override_default_response_type') === 'true');
+      check('Meta Ads response_type=code', metaUrl.searchParams.get('response_type') === 'code');
+      check('Meta Ads omits conflicting scope with config_id', !metaUrl.searchParams.has('scope'));
+      check(
+        'Meta Ads redirect_uri matches META_REDIRECT_URI',
+        metaUrl.searchParams.get('redirect_uri') === (process.env.META_REDIRECT_URI ?? ''),
+        metaUrl.searchParams.get('redirect_uri') ?? 'missing'
+      );
+      check('Meta Ads client_id is META_APP_ID', metaUrl.searchParams.get('client_id') === process.env.META_APP_ID);
+    } else {
+      check('Meta Ads OAuth env present for URL check', false, 'META_APP_ID / META_APP_SECRET / META_ADS_CONFIG_ID', true);
+    }
+    if (waApp && process.env.META_APP_ID && process.env.META_APP_SECRET && process.env.META_WA_CONFIG_ID) {
+      const waUrl = new URL(await buildAuthorizationUrl(waApp, tenantId, profileId));
+      check('WhatsApp passes config_id', waUrl.searchParams.get('config_id') === process.env.META_WA_CONFIG_ID, waUrl.searchParams.get('config_id') ?? 'missing');
+      check('WhatsApp passes override_default_response_type=true', waUrl.searchParams.get('override_default_response_type') === 'true');
+      check('WhatsApp omits conflicting scope with config_id', !waUrl.searchParams.has('scope'));
+      check(
+        'WhatsApp redirect_uri matches META_WA_REDIRECT_URI',
+        waUrl.searchParams.get('redirect_uri') === (process.env.META_WA_REDIRECT_URI ?? ''),
+        waUrl.searchParams.get('redirect_uri') ?? 'missing'
+      );
+    } else {
+      check('WhatsApp OAuth env present for URL check', false, 'META_APP_ID / META_APP_SECRET / META_WA_CONFIG_ID', true);
+    }
+    const metaCb = await restApp.fetch(new Request('http://local/api/v1/tenants/oauth/META_ADS/callback?error=access_denied&state=x'));
+    check('META_ADS callback route is registered (public)', metaCb.status === 302 || metaCb.status === 200, `HTTP ${metaCb.status}`);
+    const waCb = await restApp.fetch(new Request('http://local/api/v1/oauth/whatsapp/callback?error=access_denied&state=x'));
+    check('WhatsApp callback route is registered (public)', waCb.status === 302 || waCb.status === 200, `HTTP ${waCb.status}`);
 
     // ------------------------------------------------------------------
     heading('2. Chat onboarding auto-builds tenant defaults');
