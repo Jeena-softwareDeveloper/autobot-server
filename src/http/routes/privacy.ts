@@ -141,7 +141,8 @@ const PRIVACY_HTML = `<!DOCTYPE html>
 </body>
 </html>`;
 
-function privacyPage() {
+/** HTML document response for Meta App Review / public privacy URL. */
+export function privacyPage() {
   return new Response(PRIVACY_HTML, {
     status: 200,
     headers: {

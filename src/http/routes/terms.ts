@@ -186,7 +186,8 @@ const TERMS_HTML = `<!DOCTYPE html>
 </body>
 </html>`;
 
-function termsPage() {
+/** HTML document response for Meta App Review / public terms URL. */
+export function termsPage() {
   return new Response(TERMS_HTML, {
     status: 200,
     headers: {
