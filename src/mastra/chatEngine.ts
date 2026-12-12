@@ -1,3 +1,5 @@
+import { streamSSE } from 'hono/streaming';
+import type { Context } from 'hono';
 import { RequestContext } from '@mastra/core/request-context';
 import { AppError, errorMessage } from '../lib/errors';
 import { formatIst } from '../lib/ist';
@@ -13,11 +15,29 @@ import {
   ASSISTANT_NAME_KEY,
   JEENU_CONTEXT_KEY,
   USE_GOOGLE_MODEL_KEY,
+  describeJeenuModel,
+  hasGoogleApiKey,
   jeenuAgent,
+  resolveJeenuModel,
   resolveJeenuVisionModel,
   shouldUseGoogleProvider
 } from './agents/jeenu';
+import {
+  type AttachmentEnrichment,
+  type ChatAttachmentInput,
+  type MultimodalPart,
+  buildMultimodalParts,
+  buildPersistedUserText,
+  buildVisionMemoryNote,
+  enrichChatAttachments,
+  logChatAttachments,
+  normalizeChatMimeType,
+  parseChatAttachments
+} from './chatAttachments';
 import { CHAT_TURN_KEY, type ChatTurn } from './tools/context';
+
+export type { ChatAttachmentInput };
+export { normalizeChatMimeType, parseChatAttachments };
 
 export interface ChatResult {
   sessionId: string;
@@ -31,12 +51,12 @@ export interface ChatResult {
   assistantName: string | null;
 }
 
-export interface ChatAttachmentInput {
-  url?: string;
-  data?: string;
-  mimeType: string;
-  name?: string;
-}
+export type ChatStreamEvent =
+  | { type: 'meta'; sessionId: string; assistantName: string | null }
+  | { type: 'status'; message: string }
+  | { type: 'text'; delta: string }
+  | { type: 'done'; result: ChatResult }
+  | { type: 'error'; message: string; code?: string };
 
 interface TurnOutput {
   replyText: string;
@@ -45,111 +65,52 @@ interface TurnOutput {
   assistantName?: string;
 }
 
-type MultimodalPart =
-  | { type: 'text'; text: string }
-  | { type: 'image'; image: string | Uint8Array; mimeType?: string }
-  | { type: 'file'; data: string | Uint8Array | URL; mimeType: string; filename?: string };
-
-const MAX_ATTACHMENTS = 4;
-const ALLOWED_IMAGE_PREFIX = 'image/';
-const ALLOWED_PDF = 'application/pdf';
-
-function stripDataUrlPrefix(value: string): string {
-  const match = /^data:[^;]+;base64,(.+)$/i.exec(value.trim());
-  return match?.[1] ?? value.trim();
-}
-
-function decodeBase64(data: string): Uint8Array {
-  return Uint8Array.from(Buffer.from(stripDataUrlPrefix(data), 'base64'));
-}
-
-export function parseChatAttachments(raw: unknown): ChatAttachmentInput[] {
-  if (!Array.isArray(raw)) {
-    return [];
+function toolStatusLabel(toolName: string): string {
+  switch (toolName) {
+    case 'set_assistant_name':
+      return 'Saving assistant name...';
+    case 'lookup_app_schema':
+      return 'Looking up apps...';
+    case 'run_dynamic_app_action':
+      return 'Working on that action...';
+    case 'manage_leads_and_calls':
+      return 'Checking leads and calls...';
+    case 'schedule_followup_flow':
+      return 'Scheduling follow-up...';
+    default:
+      return `Using ${toolName.replace(/_/g, ' ')}...`;
   }
-
-  const parsed: ChatAttachmentInput[] = [];
-  for (const item of raw.slice(0, MAX_ATTACHMENTS)) {
-    if (!item || typeof item !== 'object') {
-      continue;
-    }
-    const row = item as Record<string, unknown>;
-    const mimeType = typeof row['mimeType'] === 'string' ? row['mimeType'].trim().toLowerCase() : '';
-    if (!mimeType) {
-      continue;
-    }
-    const isImage = mimeType.startsWith(ALLOWED_IMAGE_PREFIX);
-    const isPdf = mimeType === ALLOWED_PDF;
-    if (!isImage && !isPdf) {
-      continue;
-    }
-
-    const url = typeof row['url'] === 'string' ? row['url'].trim() : '';
-    const data = typeof row['data'] === 'string' ? row['data'].trim() : '';
-    if (!url && !data) {
-      continue;
-    }
-
-    const name = typeof row['name'] === 'string' ? row['name'].trim() : undefined;
-    parsed.push({
-      mimeType,
-      ...(url ? { url } : {}),
-      ...(data ? { data } : {}),
-      ...(name ? { name } : {})
-    });
-  }
-  return parsed;
 }
 
-function buildMultimodalParts(message: string, attachments: ChatAttachmentInput[]): MultimodalPart[] {
-  const parts: MultimodalPart[] = [
-    {
-      type: 'text',
-      text:
-        message.trim() ||
-        'Please review the attached file(s). Extract useful business details (prices, products, invoice totals, contact info) and help me act on them.'
-    }
-  ];
+function resolveMaxSteps(message: string, needsVision: boolean): number {
+  if (needsVision) return 4;
+  if (message.trim().length < 100) return 3;
+  return 5;
+}
 
-  for (const attachment of attachments) {
-    const mimeType = attachment.mimeType;
-    if (mimeType.startsWith(ALLOWED_IMAGE_PREFIX)) {
-      if (attachment.url) {
-        parts.push({ type: 'image', image: attachment.url, mimeType });
-      } else if (attachment.data) {
-        parts.push({ type: 'image', image: decodeBase64(attachment.data), mimeType });
-      }
-      continue;
-    }
-
-    if (mimeType === ALLOWED_PDF) {
-      if (attachment.url) {
-        parts.push({
-          type: 'file',
-          data: attachment.url,
-          mimeType,
-          ...(attachment.name ? { filename: attachment.name } : {})
-        });
-      } else if (attachment.data) {
-        parts.push({
-          type: 'file',
-          data: decodeBase64(attachment.data),
-          mimeType,
-          ...(attachment.name ? { filename: attachment.name } : {})
-        });
+function googleFastProviderOptions() {
+  return {
+    google: {
+      thinkingConfig: {
+        thinkingBudget: 0,
+        includeThoughts: false
       }
     }
-  }
-
-  return parts;
+  };
 }
 
-function attachmentSummary(attachments: ChatAttachmentInput[]): string {
-  if (attachments.length === 0) {
-    return '';
-  }
-  const labels = attachments.map((item, index) => item.name?.trim() || `file-${index + 1}`);
-  return `[Attached: ${labels.join(', ')}]`;
+function logChatTiming(params: {
+  tenantId: string;
+  mode: 'sync' | 'stream';
+  dbMs: number;
+  llmMs: number;
+  totalMs: number;
+  attachments: number;
+  maxSteps: number;
+}) {
+  console.log(
+    `[jeenu] chat timing mode=${params.mode} tenant=${params.tenantId} dbMs=${params.dbMs} llmMs=${params.llmMs} totalMs=${params.totalMs} attachments=${params.attachments} maxSteps=${params.maxSteps}`
+  );
 }
 
 async function onboardingPrompt(tenant: TenantRow): Promise<TurnOutput> {
@@ -232,23 +193,126 @@ async function guidedActionTurn(tenantId: string, profileId: string, workflowKey
 }
 
 async function buildAgentContext(tenant: TenantRow): Promise<string> {
-  const [connections, pending, { playbook }] = await Promise.all([listConnections(tenant.id), listPendingActions(tenant.id), getPlaybook(tenant.id)]);
+  const [connections, pending, { playbook }] = await Promise.all([
+    listConnections(tenant.id),
+    listPendingActions(tenant.id),
+    getPlaybook(tenant.id)
+  ]);
   const biz = businessContext(tenant);
-  const connected = [...connections.values()].filter((c) => c.status === 'CONNECTED').map((c) => `${c.appKey}${c.metadata['managedMode'] === 'demo' ? ' (demo)' : ''}`);
+  const connected = [...connections.values()]
+    .filter((c) => c.status === 'CONNECTED')
+    .map((c) => `${c.appKey}${c.metadata['managedMode'] === 'demo' ? ' (demo)' : ''}`);
   const goal = onboardingTemplate().primaryGoalLabels[tenant.primaryGoal ?? ''] ?? tenant.primaryGoal ?? '';
   return [
     `Now: ${formatIst(new Date())} IST.`,
     `Business: ${biz.name} — ${biz.category}; sells ${biz.products}; city ${biz.city || 'unknown'}; price range ${biz.priceRange || 'unknown'}; goal ${goal || 'unknown'}.`,
-    `Customer languages: ${tenant.customerLanguages.join(', ') || 'unknown'}.`,
+    `Languages: ${tenant.customerLanguages.join(', ') || 'unknown'}.`,
     tenant.assistantName
       ? ''
-      : "The owner hasn't named you yet. Early in this conversation, ask once what name they'd like for you, then save it with set_assistant_name.",
-    playbook ? `Your tone with customers: ${playbook.persona.tone}.` : '',
-    `Connected apps: ${connected.join(', ') || 'none yet'}.`,
-    pending.length ? `${pending.length} actions are waiting for the owner's approval.` : ''
+      : "Owner hasn't named you yet — ask once, then call set_assistant_name.",
+    playbook ? `Tone: ${playbook.persona.tone}.` : '',
+    `Apps: ${connected.join(', ') || 'none'}.`,
+    pending.length ? `${pending.length} pending approvals.` : ''
   ]
     .filter(Boolean)
     .join('\n');
+}
+
+interface PreparedAgentTurn {
+  turn: ChatTurn;
+  requestContext: RequestContext;
+  prompt: string | Array<{ role: 'user'; content: MultimodalPart[] }>;
+  useGoogle: boolean;
+  maxSteps: number;
+  dbMs: number;
+  enrichment: AttachmentEnrichment;
+}
+
+async function prepareAgentTurn(
+  tenant: TenantRow,
+  profileId: string,
+  message: string,
+  attachments: ChatAttachmentInput[]
+): Promise<PreparedAgentTurn> {
+  const dbStart = Date.now();
+  const turn: ChatTurn = { tenantId: tenant.id, profileId, widgets: [], invalidateScreens: new Set() };
+  const enrichment =
+    attachments.length > 0
+      ? await enrichChatAttachments(message, attachments)
+      : {
+          enrichedMessage: message,
+          visionAttachments: [],
+          documentBlocks: [],
+          needsVision: false
+        };
+
+  // Any attachment turn uses Gemini (text PDFs via extracted text; scanned/images via multimodal).
+  const hasAttachments = attachments.length > 0;
+  if (hasAttachments && !hasGoogleApiKey()) {
+    throw AppError.badRequest(
+      'Attachment chat needs GOOGLE_API_KEY / GEMINI_API_KEY configured on the server.',
+      'GOOGLE_API_KEY_REQUIRED'
+    );
+  }
+  const useGoogle = shouldUseGoogleProvider(hasAttachments);
+  const resolvedModel = resolveJeenuModel(useGoogle);
+  console.log(
+    `[chat] attachments=${attachments.length} useGoogle=${hasAttachments} model=${describeJeenuModel(resolvedModel)}`
+  );
+
+  const context = await buildAgentContext(tenant);
+  const dbMs = Date.now() - dbStart;
+
+  const requestContext = new RequestContext();
+  requestContext.set(CHAT_TURN_KEY, turn);
+  requestContext.set(ASSISTANT_NAME_KEY, assistantNameOf(tenant));
+  requestContext.set(JEENU_CONTEXT_KEY, context);
+  // Force Google LanguageModel via agent `model` callback whenever files are attached.
+  requestContext.set(USE_GOOGLE_MODEL_KEY, useGoogle);
+
+  const prompt: PreparedAgentTurn['prompt'] =
+    enrichment.needsVision
+      ? [
+          {
+            role: 'user' as const,
+            content: buildMultimodalParts(enrichment.enrichedMessage, enrichment.visionAttachments)
+          }
+        ]
+      : enrichment.enrichedMessage;
+
+  return {
+    turn,
+    requestContext,
+    prompt,
+    useGoogle,
+    maxSteps: resolveMaxSteps(enrichment.enrichedMessage, enrichment.needsVision || hasAttachments),
+    dbMs,
+    enrichment
+  };
+}
+
+function agentOptions(prepared: PreparedAgentTurn, sessionId: string) {
+  return {
+    memory: { thread: sessionId, resource: prepared.turn.tenantId },
+    requestContext: prepared.requestContext,
+    maxSteps: prepared.maxSteps,
+    ...(prepared.useGoogle
+      ? {
+          model: resolveJeenuVisionModel(),
+          providerOptions: googleFastProviderOptions()
+        }
+      : {})
+  };
+}
+
+function turnFromAgent(turn: ChatTurn, replyText: string | undefined | null): TurnOutput {
+  const widget = turn.widgets.at(-1) ?? null;
+  return {
+    replyText: replyText?.trim() || (widget ? 'Here you go.' : "Sorry, I couldn't work that out. Could you rephrase?"),
+    widget,
+    invalidateScreens: [...turn.invalidateScreens],
+    ...(turn.assistantName ? { assistantName: turn.assistantName } : {})
+  };
 }
 
 async function agentTurn(
@@ -256,72 +320,182 @@ async function agentTurn(
   profileId: string,
   sessionId: string,
   message: string,
-  attachments: ChatAttachmentInput[] = []
-): Promise<TurnOutput> {
-  const turn: ChatTurn = { tenantId: tenant.id, profileId, widgets: [], invalidateScreens: new Set() };
-  const useGoogle = shouldUseGoogleProvider(attachments.length > 0);
-  const requestContext = new RequestContext();
-  requestContext.set(CHAT_TURN_KEY, turn);
-  requestContext.set(ASSISTANT_NAME_KEY, assistantNameOf(tenant));
-  requestContext.set(JEENU_CONTEXT_KEY, await buildAgentContext(tenant));
-  requestContext.set(USE_GOOGLE_MODEL_KEY, useGoogle);
-
-  const prompt =
-    attachments.length > 0
-      ? [
-          {
-            role: 'user' as const,
-            content: buildMultimodalParts(message, attachments)
-          }
-        ]
-      : message;
+  attachments: ChatAttachmentInput[] = [],
+  timingMode: 'sync' | 'stream' = 'sync'
+): Promise<{ output: TurnOutput; enrichment: AttachmentEnrichment }> {
+  const totalStart = Date.now();
+  const prepared = await prepareAgentTurn(tenant, profileId, message, attachments);
+  const llmStart = Date.now();
 
   try {
-    const out = await jeenuAgent.generate(prompt, {
-      memory: { thread: sessionId, resource: tenant.id },
-      requestContext,
-      maxSteps: 6,
-      ...(useGoogle ? { model: resolveJeenuVisionModel() } : {})
+    const out = await jeenuAgent.generate(prepared.prompt, agentOptions(prepared, sessionId));
+    const llmMs = Date.now() - llmStart;
+    logChatTiming({
+      tenantId: tenant.id,
+      mode: timingMode,
+      dbMs: prepared.dbMs,
+      llmMs,
+      totalMs: Date.now() - totalStart,
+      attachments: attachments.length,
+      maxSteps: prepared.maxSteps
     });
-    const widget = turn.widgets.at(-1) ?? null;
-    return {
-      replyText: out.text?.trim() || (widget ? 'Here you go.' : "Sorry, I couldn't work that out. Could you rephrase?"),
-      widget,
-      invalidateScreens: [...turn.invalidateScreens],
-      ...(turn.assistantName ? { assistantName: turn.assistantName } : {})
-    };
+    return { output: turnFromAgent(prepared.turn, out.text), enrichment: prepared.enrichment };
   } catch (error) {
-    console.error('[jeenu] agent turn failed:', errorMessage(error));
-    const widget = turn.widgets.at(-1) ?? null;
+    const llmMs = Date.now() - llmStart;
+    logChatTiming({
+      tenantId: tenant.id,
+      mode: timingMode,
+      dbMs: prepared.dbMs,
+      llmMs,
+      totalMs: Date.now() - totalStart,
+      attachments: attachments.length,
+      maxSteps: prepared.maxSteps
+    });
+    // Never swallow Google/attachment errors into a silent DeepSeek fallback — log the full error.
+    if (prepared.useGoogle || attachments.length > 0) {
+      console.error('[chat] google/vision agent turn failed (full error):', error);
+    } else {
+      console.error('[jeenu] agent turn failed:', error);
+    }
+    const widget = prepared.turn.widgets.at(-1) ?? null;
     return {
-      replyText: widget ? 'Here is what I have so far.' : 'I hit a problem reaching my AI brain. Please try again in a moment.',
-      widget,
-      invalidateScreens: [...turn.invalidateScreens],
-      ...(turn.assistantName ? { assistantName: turn.assistantName } : {})
+      output: {
+        replyText: widget ? 'Here is what I have so far.' : 'I hit a problem reaching my AI brain. Please try again in a moment.',
+        widget,
+        invalidateScreens: [...prepared.turn.invalidateScreens],
+        ...(prepared.turn.assistantName ? { assistantName: prepared.turn.assistantName } : {})
+      },
+      enrichment: prepared.enrichment
     };
   }
 }
 
-export async function handleChat(
+async function agentTurnStream(
+  tenant: TenantRow,
+  profileId: string,
+  sessionId: string,
+  message: string,
+  attachments: ChatAttachmentInput[],
+  emit: (event: ChatStreamEvent) => Promise<void>
+): Promise<{ output: TurnOutput; enrichment: AttachmentEnrichment }> {
+  const totalStart = Date.now();
+  const prepared = await prepareAgentTurn(tenant, profileId, message, attachments);
+  const llmStart = Date.now();
+  let replyText = '';
+
+  try {
+    const stream = await jeenuAgent.stream(prepared.prompt, agentOptions(prepared, sessionId));
+
+    for await (const chunk of stream.fullStream) {
+      if (!chunk || typeof chunk !== 'object' || !('type' in chunk)) {
+        continue;
+      }
+      const type = (chunk as { type: string }).type;
+      if (type === 'text-delta') {
+        const delta = (chunk as { payload?: { text?: string } }).payload?.text ?? '';
+        if (delta) {
+          replyText += delta;
+          await emit({ type: 'text', delta });
+        }
+      } else if (type === 'tool-call') {
+        const toolName = (chunk as { payload?: { toolName?: string } }).payload?.toolName ?? '';
+        if (toolName) {
+          await emit({ type: 'status', message: toolStatusLabel(toolName) });
+        }
+      }
+    }
+
+    // Prefer final aggregated text when available.
+    try {
+      const finalText = await stream.text;
+      if (typeof finalText === 'string' && finalText.trim()) {
+        replyText = finalText;
+      }
+    } catch {
+      // keep accumulated deltas
+    }
+
+    logChatTiming({
+      tenantId: tenant.id,
+      mode: 'stream',
+      dbMs: prepared.dbMs,
+      llmMs: Date.now() - llmStart,
+      totalMs: Date.now() - totalStart,
+      attachments: attachments.length,
+      maxSteps: prepared.maxSteps
+    });
+    return { output: turnFromAgent(prepared.turn, replyText), enrichment: prepared.enrichment };
+  } catch (error) {
+    logChatTiming({
+      tenantId: tenant.id,
+      mode: 'stream',
+      dbMs: prepared.dbMs,
+      llmMs: Date.now() - llmStart,
+      totalMs: Date.now() - totalStart,
+      attachments: attachments.length,
+      maxSteps: prepared.maxSteps
+    });
+    if (prepared.useGoogle || attachments.length > 0) {
+      console.error('[chat] google/vision agent stream failed (full error):', error);
+    } else {
+      console.error('[jeenu] agent stream failed:', error);
+    }
+    const widget = prepared.turn.widgets.at(-1) ?? null;
+    return {
+      output: {
+        replyText:
+          replyText.trim() ||
+          (widget ? 'Here is what I have so far.' : 'I hit a problem reaching my AI brain. Please try again in a moment.'),
+        widget,
+        invalidateScreens: [...prepared.turn.invalidateScreens],
+        ...(prepared.turn.assistantName ? { assistantName: prepared.turn.assistantName } : {})
+      },
+      enrichment: prepared.enrichment
+    };
+  }
+}
+
+interface ChatPrep {
+  message: string;
+  attachments: ChatAttachmentInput[];
+  tenant: TenantRow;
+  sessionId: string;
+  output: TurnOutput | null;
+}
+
+async function prepareChat(
   tenantId: string,
   profileId: string,
   payload: { message?: unknown; sessionId?: unknown; attachments?: unknown }
-): Promise<ChatResult> {
+): Promise<ChatPrep> {
   const message = typeof payload.message === 'string' ? payload.message.trim() : '';
-  const attachments = parseChatAttachments(payload.attachments);
+  const rawAttachments = payload.attachments;
+  const attachments = parseChatAttachments(rawAttachments);
+  logChatAttachments(attachments);
+
+  // Client claimed files but none survived parsing (wrong mime / missing data).
+  if (Array.isArray(rawAttachments) && rawAttachments.length > 0 && attachments.length === 0) {
+    throw AppError.badRequest(
+      'Could not read the attached file(s). Send image or PDF with base64 data (or url) and a mimeType.',
+      'ATTACHMENTS_INVALID'
+    );
+  }
+
   if (!message && attachments.length === 0) {
     throw AppError.badRequest('Message is required', 'MESSAGE_REQUIRED');
   }
-  if (attachments.length > 0 && shouldUseGoogleProvider(true) && !process.env.GOOGLE_API_KEY?.trim()) {
+  if (attachments.length > 0 && !hasGoogleApiKey()) {
     throw AppError.badRequest(
-      'Image and PDF chat needs GOOGLE_API_KEY configured on the server.',
+      'Attachment chat needs GOOGLE_API_KEY / GEMINI_API_KEY configured on the server.',
       'GOOGLE_API_KEY_REQUIRED'
     );
   }
 
-  const tenant = await getTenant(tenantId);
+  const [tenant, sessionId] = await Promise.all([
+    getTenant(tenantId),
+    ensureActiveSession(tenantId, profileId, typeof payload.sessionId === 'string' ? payload.sessionId : null)
+  ]);
   if (!tenant) throw AppError.notFound('Business not found', 'TENANT_NOT_FOUND');
-  const sessionId = await ensureActiveSession(tenantId, profileId, typeof payload.sessionId === 'string' ? payload.sessionId : null);
 
   const submitted = parseSubmittedAnswers(message);
   let output: TurnOutput | null = null;
@@ -331,9 +505,30 @@ export async function handleChat(
     output = await guidedActionTurn(tenantId, profileId, submitted.workflowKey, submitted.answers);
   }
   if (!output && needsOnboarding(tenant) && attachments.length === 0) output = await onboardingPrompt(tenant);
-  output ??= await agentTurn(tenant, profileId, sessionId, message, attachments);
 
-  const persistedUserText = [attachmentSummary(attachments), message].filter(Boolean).join('\n').trim() || attachmentSummary(attachments);
+  return { message, attachments, tenant, sessionId, output };
+}
+
+async function persistChatResult(
+  tenantId: string,
+  profileId: string,
+  sessionId: string,
+  message: string,
+  attachments: ChatAttachmentInput[],
+  output: TurnOutput,
+  tenant: TenantRow,
+  enrichment?: AttachmentEnrichment
+): Promise<ChatResult> {
+  const visionNote =
+    enrichment?.needsVision
+      ? buildVisionMemoryNote(enrichment.visionAttachments, output.replyText)
+      : undefined;
+  const persistedUserText = buildPersistedUserText({
+    message,
+    attachments,
+    documentBlocks: enrichment?.documentBlocks ?? [],
+    ...(visionNote ? { visionNote } : {})
+  });
   const intent = intentForWidget(output.widget);
   const [userMessageId, assistantMessageId] = await appendMessages(tenantId, profileId, sessionId, [
     { role: 'user', text: persistedUserText },
@@ -349,4 +544,118 @@ export async function handleChat(
     invalidateScreens: output.invalidateScreens,
     assistantName: output.assistantName ?? (tenant.assistantName?.trim() || null)
   };
+}
+
+export async function handleChat(
+  tenantId: string,
+  profileId: string,
+  payload: { message?: unknown; sessionId?: unknown; attachments?: unknown }
+): Promise<ChatResult> {
+  const totalStart = Date.now();
+  const prep = await prepareChat(tenantId, profileId, payload);
+  const dbMs = Date.now() - totalStart;
+
+  let output = prep.output;
+  let enrichment: AttachmentEnrichment | undefined;
+  if (!output) {
+    const result = await agentTurn(prep.tenant, profileId, prep.sessionId, prep.message, prep.attachments, 'sync');
+    output = result.output;
+    enrichment = result.enrichment;
+  } else {
+    logChatTiming({
+      tenantId,
+      mode: 'sync',
+      dbMs,
+      llmMs: 0,
+      totalMs: Date.now() - totalStart,
+      attachments: prep.attachments.length,
+      maxSteps: 0
+    });
+  }
+
+  return persistChatResult(
+    tenantId,
+    profileId,
+    prep.sessionId,
+    prep.message,
+    prep.attachments,
+    output,
+    prep.tenant,
+    enrichment
+  );
+}
+
+/** SSE handler for POST /jeenu/chat/stream — same auth as /jeenu/chat. */
+export async function handleChatStreamResponse(
+  c: Context,
+  tenantId: string,
+  profileId: string,
+  payload: { message?: unknown; sessionId?: unknown; attachments?: unknown }
+): Promise<Response> {
+  return streamSSE(c, async (stream) => {
+    const emit = async (event: ChatStreamEvent) => {
+      await stream.writeSSE({ event: event.type, data: JSON.stringify(event) });
+    };
+
+    try {
+      const totalStart = Date.now();
+      const prep = await prepareChat(tenantId, profileId, payload);
+      const dbMs = Date.now() - totalStart;
+
+      await emit({
+        type: 'meta',
+        sessionId: prep.sessionId,
+        assistantName: prep.tenant.assistantName?.trim() || null
+      });
+
+      let output = prep.output;
+      let enrichment: AttachmentEnrichment | undefined;
+      if (!output) {
+        if (prep.attachments.length > 0) {
+          await emit({ type: 'status', message: 'Reading attached file(s)...' });
+        }
+        const result = await agentTurnStream(
+          prep.tenant,
+          profileId,
+          prep.sessionId,
+          prep.message,
+          prep.attachments,
+          emit
+        );
+        output = result.output;
+        enrichment = result.enrichment;
+      } else {
+        // Guided/onboarding replies: push full text as one chunk.
+        if (output.replyText) {
+          await emit({ type: 'text', delta: output.replyText });
+        }
+        logChatTiming({
+          tenantId,
+          mode: 'stream',
+          dbMs,
+          llmMs: 0,
+          totalMs: Date.now() - totalStart,
+          attachments: prep.attachments.length,
+          maxSteps: 0
+        });
+      }
+
+      const result = await persistChatResult(
+        tenantId,
+        profileId,
+        prep.sessionId,
+        prep.message,
+        prep.attachments,
+        output,
+        prep.tenant,
+        enrichment
+      );
+      await emit({ type: 'done', result });
+    } catch (error) {
+      const message = error instanceof AppError ? error.message : errorMessage(error);
+      const code = error instanceof AppError ? error.code : 'INTERNAL_ERROR';
+      console.error('[jeenu] chat stream error:', message);
+      await emit({ type: 'error', message, code });
+    }
+  });
 }

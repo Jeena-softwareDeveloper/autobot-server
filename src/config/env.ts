@@ -4,12 +4,26 @@ import { z } from 'zod';
 // Explicit call: the Mastra bundler drops side-effect-only `import 'dotenv/config'`.
 config({ quiet: true });
 
-// Mastra's Google model router reads GOOGLE_API_KEY (or GOOGLE_GENERATIVE_AI_API_KEY).
-if (!process.env.GOOGLE_API_KEY?.trim()) {
-  const geminiKey =
-    process.env.GEMINI_API_KEY?.trim() || process.env.GOOGLE_GENERATIVE_AI_API_KEY?.trim();
-  if (geminiKey) {
-    process.env.GOOGLE_API_KEY = geminiKey;
+/**
+ * Normalize Gemini/Google keys early so Mastra's model router and @ai-sdk/google
+ * both see the same credentials. Never rely on GEMINI_API_KEY alone.
+ */
+export function resolveGoogleApiKey(): string | undefined {
+  const key =
+    process.env.GOOGLE_GENERATIVE_AI_API_KEY?.trim() ||
+    process.env.GOOGLE_API_KEY?.trim() ||
+    process.env.GEMINI_API_KEY?.trim() ||
+    '';
+  return key || undefined;
+}
+
+const bootstrappedGoogleKey = resolveGoogleApiKey();
+if (bootstrappedGoogleKey) {
+  if (!process.env.GOOGLE_API_KEY?.trim()) {
+    process.env.GOOGLE_API_KEY = bootstrappedGoogleKey;
+  }
+  if (!process.env.GOOGLE_GENERATIVE_AI_API_KEY?.trim()) {
+    process.env.GOOGLE_GENERATIVE_AI_API_KEY = bootstrappedGoogleKey;
   }
 }
 
@@ -29,6 +43,8 @@ const schema = z.object({
   DEEPSEEK_BASE_URL: z.string().url().default('https://api.deepseek.com/v1'),
   DEEPSEEK_MODEL: z.string().default('deepseek-chat'),
   GOOGLE_API_KEY: optional,
+  GOOGLE_GENERATIVE_AI_API_KEY: optional,
+  GEMINI_API_KEY: optional,
   JEENU_PROVIDER: optional,
   JEENU_MODEL: optional,
   JEENU_VISION_MODEL: optional,

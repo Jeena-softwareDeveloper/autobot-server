@@ -20,7 +20,7 @@ import { getLead, LEAD_STATUSES, listAiCalls, listLeads, logLeadActivity, update
 import { acknowledgeBlueprint, autoSetupTenant, getBlueprint, getPlaybook } from '../../domain/onboarding';
 import { resolvePendingAction } from '../../domain/pending';
 import { getWorkflow, listRuns, listWorkflows, updateWorkflow } from '../../domain/workflows';
-import { handleChat } from '../../mastra/chatEngine';
+import { handleChat, handleChatStreamResponse } from '../../mastra/chatEngine';
 import { appStatus, managedMode } from '../../registry/appRegistry';
 import { capability } from '../../registry/channels';
 import { getConnection } from '../../registry/connections';
@@ -161,6 +161,9 @@ export const workspaceRoutes = new Hono<AppEnv>()
 
   // ---- Assistant chat ----
   .post('/jeenu/chat', async (c) => ok(c, await handleChat(c.get('tenantId'), c.get('profileId'), await body(c))))
+  .post('/jeenu/chat/stream', async (c) =>
+    handleChatStreamResponse(c, c.get('tenantId'), c.get('profileId'), await body(c))
+  )
   .get('/jeenu/history', async (c) => {
     const q = c.req.query();
     return ok(

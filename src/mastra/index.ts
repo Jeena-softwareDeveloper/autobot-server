@@ -18,6 +18,8 @@ export const mastra = new Mastra({
     port: Number(process.env.PORT) || 4111,
     // The app owns /api/v1; Mastra's own endpoints live under /mastra.
     apiPrefix: '/mastra',
+    // Chat attachments (PDF/image base64) need headroom above the 4.5 MB default.
+    bodySizeLimit: 15 * 1024 * 1024,
     apiRoutes: [mount('/api/v1/*'), mount('/webhooks/*')]
   }
 });
