@@ -1,6 +1,7 @@
 import { json, query, queryOne } from '../db/pool';
 import { istDateKey, istDayStart } from '../lib/ist';
 import { listPendingActions } from './pending';
+import { getTenant } from './tenants';
 
 export interface PersistedMessage {
   id: string;
@@ -151,7 +152,7 @@ export async function getHistory(tenantId: string, profileId: string, options: H
     [tenantId, profileId, sessionsLimit]
   );
 
-  const pendingActions = await listPendingActions(tenantId);
+  const [pendingActions, tenant] = await Promise.all([listPendingActions(tenantId), getTenant(tenantId)]);
   const pendingIds = new Set(pendingActions.map((p) => p.id));
   // Cards from earlier days whose approval is still pending: shown in Pending Flows, not as bubbles.
   const carryRows = pendingIds.size
@@ -167,6 +168,7 @@ export async function getHistory(tenantId: string, profileId: string, options: H
 
   return {
     sessionId: session?.id ?? null,
+    assistantName: tenant?.assistantName?.trim() || null,
     sessions: sessions.map((s) => ({
       id: s.id,
       title: s.title,

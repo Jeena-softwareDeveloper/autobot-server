@@ -117,7 +117,7 @@ const effects: Record<string, Effect> = {
   notify_owner: async ({ tenantId, inputs }) => {
     const owner = await queryOne<{ ownerProfileId: string }>(`select "ownerProfileId" from "Tenant" where id = $1`, [tenantId]);
     if (!owner) return [];
-    const title = String(inputs['title'] ?? 'Task from Jeenu');
+    const title = String(inputs['title'] ?? 'Task from your AI Assistant');
     const body = typeof inputs['body'] === 'string' ? inputs['body'] : undefined;
     const prompt = typeof inputs['prompt'] === 'string' ? inputs['prompt'] : undefined;
     const { postAssistantCard } = await import('../domain/chat');

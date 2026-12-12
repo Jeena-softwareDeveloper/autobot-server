@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { json, query, queryOne } from '../db/pool';
+import { ensureServerTables, json, query, queryOne } from '../db/pool';
 import { generateJson } from '../lib/llm';
 import { fillText } from '../lib/template';
 import { getBaseApps, managedMode } from '../registry/appRegistry';
@@ -7,7 +7,7 @@ import { getConnection } from '../registry/connections';
 import { autoCreateApp } from '../registry/integrationService';
 import { readRegistryJson } from '../registry/registryData';
 import { followUpSchedules } from './followups';
-import { businessContext, getTenant, type TenantRow } from './tenants';
+import { businessContext, cleanAssistantName, getTenant, setAssistantName, type TenantRow } from './tenants';
 import { installWorkflowTemplates, listWorkflowRows, usableApps, workflowStatus } from './workflows';
 
 interface Industry {
@@ -31,7 +31,7 @@ interface OnboardingTemplate {
   guidedQuestions: { workflowKey: string; title: string; subtitle?: string; submitLabel?: string; questions: Array<{ id: string; label: string; required?: boolean }> };
   primaryGoalLabels: Record<string, string>;
   industries: Industry[];
-  persona: Persona;
+  persona: Omit<Persona, 'name'>;
   qualification: { hot: string[]; warm: string[]; cold: string[] };
   followUpSchedules: Record<string, unknown>;
   dailyBriefing: { hourIst: number; label: string };
@@ -109,6 +109,8 @@ export async function applyBusinessAnswers(tenantId: string, answers: Record<str
       answers['businessPhone'] ?? ''
     ]
   );
+  const assistantName = cleanAssistantName(answers['assistantName']);
+  if (assistantName) await setAssistantName(tenantId, assistantName);
   return (await getTenant(tenantId))!;
 }
 
@@ -123,7 +125,7 @@ function templatePlaybook(tenant: TenantRow): Playbook {
   const ctx = { business: businessContext(tenant) };
   return {
     persona: {
-      name: t.persona.name,
+      name: ctx.business.assistantName,
       role: fillText(t.persona.role, ctx),
       intro: fillText(t.persona.intro, ctx),
       tone: t.persona.tone,
@@ -141,6 +143,7 @@ async function aiPlaybook(tenant: TenantRow, base: Playbook): Promise<Playbook |
   const out = await generateJson<Partial<Playbook>>(
     'You design WhatsApp sales assistants for small Indian businesses. Reply with JSON only: ' +
       '{"persona":{"name","role","intro","tone","doList":[3 items],"dontList":[3 items]},"qualification":{"hot":[3],"warm":[3],"cold":[3]},"offerIdeas":[3 short offers]}. ' +
+      `The assistant's name is "${base.persona.name}": keep persona.name exactly and introduce it by that name. ` +
       'Keep intros under 25 words and match the customer languages.',
     JSON.stringify({
       business: businessContext(tenant),
@@ -151,7 +154,7 @@ async function aiPlaybook(tenant: TenantRow, base: Playbook): Promise<Playbook |
   );
   if (!out?.persona?.intro || !out.qualification?.hot) return null;
   return {
-    persona: { ...base.persona, ...out.persona, name: out.persona.name || base.persona.name, languages: tenant.customerLanguages },
+    persona: { ...base.persona, ...out.persona, name: base.persona.name, languages: tenant.customerLanguages },
     qualification: { ...base.qualification, ...out.qualification },
     offerIdeas: Array.isArray(out.offerIdeas) ? out.offerIdeas.slice(0, 5).map(String) : [],
     followUpScheduleKey: base.followUpScheduleKey
@@ -276,11 +279,13 @@ export async function autoSetupTenant(tenantId: string, profileId: string, optio
 }
 
 export async function getPlaybook(tenantId: string): Promise<{ playbook: Playbook | null; source: string; quickActions: Industry['quickActions'] }> {
-  const row = await queryOne<{ salesPlaybookJson: Playbook | Record<string, never>; playbookSource: string; quickActionsJson: Industry['quickActions'] }>(
-    `select "salesPlaybookJson", "playbookSource", "quickActionsJson" from "TenantAiProfile" where "tenantId" = $1`,
+  await ensureServerTables();
+  const row = await queryOne<{ salesPlaybookJson: Playbook | Record<string, never>; playbookSource: string; quickActionsJson: Industry['quickActions']; assistantName: string | null }>(
+    `select "salesPlaybookJson", "playbookSource", "quickActionsJson", "assistantName" from "TenantAiProfile" where "tenantId" = $1`,
     [tenantId]
   );
-  const playbook = row?.salesPlaybookJson && 'persona' in row.salesPlaybookJson ? (row.salesPlaybookJson as Playbook) : null;
+  const stored = row?.salesPlaybookJson && 'persona' in row.salesPlaybookJson ? (row.salesPlaybookJson as Playbook) : null;
+  const playbook = stored && row?.assistantName ? { ...stored, persona: { ...stored.persona, name: row.assistantName } } : stored;
   return { playbook, source: row?.playbookSource ?? 'none', quickActions: row?.quickActionsJson ?? [] };
 }
 

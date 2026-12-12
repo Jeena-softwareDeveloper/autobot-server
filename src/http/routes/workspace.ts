@@ -114,7 +114,7 @@ export const workspaceRoutes = new Hono<AppEnv>()
     return ok(c, { jobId: null, queuedCount });
   })
   .post('/leads/discover', () => {
-    throw new AppError(501, 'DISCOVERY_UNAVAILABLE', 'Lead discovery is not available yet. Ask Jeenu to run a Meta lead ad instead.');
+    throw new AppError(501, 'DISCOVERY_UNAVAILABLE', 'Lead discovery is not available yet. Ask your AI Assistant to run a Meta lead ad instead.');
   })
   .get('/leads/followups', async (c) => ok(c, { items: await listFollowUps(c.get('tenantId'), c.req.query('leadId') || undefined) }))
   .get('/leads/:leadId', async (c) => ok(c, await getLead(c.get('tenantId'), c.req.param('leadId'))))
@@ -159,7 +159,7 @@ export const workspaceRoutes = new Hono<AppEnv>()
     });
   })
 
-  // ---- Jeenu chat ----
+  // ---- Assistant chat ----
   .post('/jeenu/chat', async (c) => ok(c, await handleChat(c.get('tenantId'), c.get('profileId'), await body(c))))
   .get('/jeenu/history', async (c) => {
     const q = c.req.query();

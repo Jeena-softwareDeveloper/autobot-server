@@ -148,7 +148,7 @@ async function autoReply(routed: RoutedConnection, leadId: string, name: string,
   const biz = businessContext(tenant);
   const persona = playbook?.persona;
   const reply = await generateText(
-    `You are ${persona?.name ?? 'Jeenu'}, ${persona?.role ?? `assistant for ${biz.name}`}. Tone: ${persona?.tone ?? 'warm and short'}.
+    `You are ${biz.assistantName}, ${persona?.role ?? `assistant for ${biz.name}`}. Tone: ${persona?.tone ?? 'warm and short'}.
 Business: ${biz.name}, sells ${biz.products} in ${biz.city || 'India'}. Price range: ${biz.priceRange || 'ask the owner'}.
 Rules: ${(persona?.doList ?? []).join('; ')}. Never: ${(persona?.dontList ?? []).join('; ')}.
 Reply on WhatsApp in the customer's language in at most 2 short sentences, and ask one question to qualify them.`,

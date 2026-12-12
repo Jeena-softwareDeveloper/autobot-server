@@ -6,13 +6,15 @@ export interface ChatTurn {
   profileId: string;
   widgets: UiWidget[];
   invalidateScreens: Set<string>;
+  /** Set when the owner renames the assistant during this turn. */
+  assistantName?: string;
 }
 
 export const CHAT_TURN_KEY = 'chatTurn';
 
 export function chatTurn(context: { requestContext?: RequestContext<any> } | undefined): ChatTurn {
   const turn = context?.requestContext?.get(CHAT_TURN_KEY) as ChatTurn | undefined;
-  if (!turn) throw new Error('Jeenu tools must run inside a tenant chat turn');
+  if (!turn) throw new Error('Assistant tools must run inside a tenant chat turn');
   return turn;
 }
 

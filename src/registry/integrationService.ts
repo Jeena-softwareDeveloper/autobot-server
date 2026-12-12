@@ -235,7 +235,7 @@ export async function getLiveDashboard(tenantId: string, profileId: string, appK
                 };
               })
             }]
-          : [{ kind: 'callout', text: sections[0]?.emptyText ?? `Ask Jeenu to put ${app.displayName} to work.`, tone: 'info' }]),
+          : [{ kind: 'callout', text: sections[0]?.emptyText ?? `Ask your AI Assistant to put ${app.displayName} to work.`, tone: 'info' }]),
         { kind: 'actions', buttons: quickPrompts.slice(0, 3).map((q, i) => ({ label: q.label, prompt: q.prompt, primary: i === 0 })) }
       ]
     }

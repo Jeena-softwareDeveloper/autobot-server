@@ -247,7 +247,7 @@
   "liveDashboard": {
     "sourceAction": "list_campaigns",
     "listPath": "campaigns",
-    "section": { "id": "campaigns", "title": "Campaigns", "emptyText": "No campaigns yet. Ask Jeenu to create your first ad." },
+    "section": { "id": "campaigns", "title": "Campaigns", "emptyText": "No campaigns yet. Ask your AI Assistant to create your first ad." },
     "item": {
       "id": "{{item.id}}",
       "title": "{{item.name}}",

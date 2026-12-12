@@ -11,7 +11,8 @@ import { pool, query, queryOne } from '../src/db/pool';
 import { getHistory } from '../src/domain/chat';
 import { scheduleFollowUp } from '../src/domain/followups';
 import { upsertLead } from '../src/domain/leads';
-import { onboardingTemplate } from '../src/domain/onboarding';
+import { getPlaybook, onboardingTemplate } from '../src/domain/onboarding';
+import { businessContext, getTenant, setAssistantName } from '../src/domain/tenants';
 import { listPendingActions, resolvePendingAction } from '../src/domain/pending';
 import { createTenant } from '../src/domain/tenantAdmin';
 import { processMetaWebhook, processVoiceWebhook } from '../src/domain/webhooks';
@@ -97,10 +98,13 @@ async function main() {
 
     // ------------------------------------------------------------------
     heading('2. Chat onboarding auto-builds tenant defaults');
-    const first = await handleChat(tenantId, profileId, { message: 'Hi Jeenu' });
+    const first = await handleChat(tenantId, profileId, { message: 'Hi' });
     check('First chat shows onboarding questions', first.intent === 'ASK_QUESTIONS' && first.uiWidget?.type === 'GUIDED_QUESTIONS', first.intent);
+    check('Unnamed assistant reports null name', first.assistantName === null, String(first.assistantName));
     const questions = (first.uiWidget?.data['questions'] as Array<{ id: string; label: string }>) ?? [];
+    check('Onboarding asks for the assistant name', questions.some((q) => q.id === 'assistantName'), questions.find((q) => q.id === 'assistantName')?.label);
     const answers: Record<string, string> = {
+      assistantName: `Anbu ${tag}`,
       businessCategory: 'Retail / Kirana (Retail / Kirana)',
       productsOrServices: 'Rice, oil, organic groceries',
       city: 'Coimbatore',
@@ -118,6 +122,25 @@ async function main() {
     check('Tenant profile saved from answers', t?.onboardingCompleted && t.city === 'Coimbatore' && t.primaryGoal === 'MORE_LEADS', `${t?.businessCategory} · ${t?.city} · ${t?.primaryGoal}`);
     const aiProfile = await queryOne(`select "playbookSource", "salesPlaybookJson" from "TenantAiProfile" where "tenantId" = $1`, [tenantId]);
     check('Sales persona generated', Boolean(aiProfile?.salesPlaybookJson?.persona?.intro), `source=${aiProfile?.playbookSource}`);
+    check(
+      'Assistant name saved and used by the persona',
+      done.assistantName === answers['assistantName'] && aiProfile?.salesPlaybookJson?.persona?.name === answers['assistantName'],
+      `${done.assistantName} · "${aiProfile?.salesPlaybookJson?.persona?.intro}"`
+    );
+    const mine = (await (await http('/tenants/mine', {}, false)).json()) as { data: Array<{ id: string; assistantName: string | null }> };
+    const historyRes = (await (await http('/jeenu/history')).json()) as { data: { assistantName: string | null } };
+    check(
+      'assistantName returned by /tenants/mine and /jeenu/history',
+      mine.data.find((x) => x.id === tenantId)?.assistantName === answers['assistantName'] && historyRes.data.assistantName === answers['assistantName']
+    );
+    await setAssistantName(tenantId, 'Kavya');
+    const renamed = await getPlaybook(tenantId);
+    const renamedTenant = await getTenant(tenantId);
+    check(
+      'Rename updates persona, intro and template context',
+      renamed.playbook?.persona.name === 'Kavya' && !renamed.playbook.persona.intro.includes(answers['assistantName']!) && businessContext(renamedTenant!).assistantName === 'Kavya',
+      `"${renamed.playbook?.persona.intro}"`
+    );
     const wfRows = await query<{ templateKey: string }>(`select "templateKey" from "Workflow" where "tenantId" = $1`, [tenantId]);
     check('Industry workflows installed (retail + common)', wfRows.some((w) => w.templateKey.startsWith('retail_')) && wfRows.some((w) => w.templateKey.startsWith('common_')), `${wfRows.length} workflows`);
     check('Bot config + blueprint created', Boolean(await queryOne(`select 1 from "BotConfig" where "tenantId" = $1`, [tenantId])) && Boolean(await queryOne(`select 1 from "TenantBlueprint" where "tenantId" = $1`, [tenantId])));
@@ -149,6 +172,9 @@ async function main() {
 
     const agent = await handleChat(tenantId, profileId, { message: 'Show my latest leads' });
     check('LLM agent turn uses a registry tool', agent.uiWidget !== null, `${agent.intent}: ${agent.replyText.slice(0, 80)}`, true);
+    const rename = await handleChat(tenantId, profileId, { message: 'From now on your name is Meena.' });
+    const renamedRow = await getTenant(tenantId);
+    check('Owner can rename the assistant in chat', rename.assistantName === 'Meena' && renamedRow?.assistantName === 'Meena', `${rename.assistantName}: ${rename.replyText.slice(0, 80)}`, true);
 
     // ------------------------------------------------------------------
     heading('4. IST daily reset keeps schedules and pending work');

@@ -62,6 +62,7 @@
             "user_data": {
               "lead_name": "{{lead.contactName}}",
               "business_name": "{{tenant.businessName}}",
+              "assistant_name": "{{business.assistantName}}",
               "objective": "{{inputs.objective}}",
               "language": "{{inputs.languageCode}}"
             }
@@ -95,7 +96,7 @@
   },
   "liveDashboard": {
     "sourceQuery": "ai_calls",
-    "section": { "id": "calls", "title": "Recent AI calls", "emptyText": "No AI calls yet. Ask Jeenu to call a hot lead." },
+    "section": { "id": "calls", "title": "Recent AI calls", "emptyText": "No AI calls yet. Ask your AI Assistant to call a hot lead." },
     "quickPrompts": [
       { "label": "Call my hot leads", "prompt": "AI call my hot leads now" },
       { "label": "Call summary", "prompt": "Show today's AI call outcomes" }

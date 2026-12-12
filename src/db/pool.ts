@@ -51,7 +51,7 @@ export const json = (value: unknown): string => JSON.stringify(value ?? null);
 
 let ensured: Promise<void> | null = null;
 
-/** Additive tables owned by this server; existing Prisma tables are never altered. */
+/** Additive, idempotent schema owned by this server: new tables and nullable columns only. */
 export function ensureServerTables(): Promise<void> {
   ensured ??= pool
     .query(
@@ -59,8 +59,13 @@ export function ensureServerTables(): Promise<void> {
          id text primary key,
          source text not null,
          received_at timestamptz not null default now()
-       )`
+       );
+       alter table "TenantAiProfile" add column if not exists "assistantName" text;`
     )
-    .then(() => undefined);
+    .then(() => undefined)
+    .catch((error) => {
+      ensured = null;
+      throw error;
+    });
   return ensured;
 }

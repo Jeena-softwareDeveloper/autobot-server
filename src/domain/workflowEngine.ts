@@ -120,7 +120,7 @@ const nodeHandlers: Record<string, (node: WorkflowNode, ctx: NodeContext) => Pro
     const instruction = fillText(String(node.params['instruction'] ?? ''), ctx.vars);
     const generated = instruction
       ? await generateText(
-          `You write one short WhatsApp message (max 2 sentences) for ${ctx.vars['business']?.name ?? 'a local business'} in India. No emojis overload, no promises of discounts.`,
+          `You are ${ctx.vars['business']?.assistantName ?? 'the AI Assistant'}. You write one short WhatsApp message (max 2 sentences) for ${ctx.vars['business']?.name ?? 'a local business'} in India. If you introduce yourself, use that name. No emojis overload, no promises of discounts.`,
           instruction
         )
       : null;

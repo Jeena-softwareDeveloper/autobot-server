@@ -4,12 +4,12 @@ import { formatIst } from '../lib/ist';
 import { appendMessages, ensureActiveSession } from '../domain/chat';
 import { applyBusinessAnswers, autoSetupTenant, getPlaybook, needsOnboarding, onboardingTemplate, onboardingWidget, parseSubmittedAnswers } from '../domain/onboarding';
 import { listPendingActions } from '../domain/pending';
-import { businessContext, getTenant, type TenantRow } from '../domain/tenants';
+import { assistantNameOf, businessContext, getTenant, type TenantRow } from '../domain/tenants';
 import { appStatus, getBaseApps, getApp } from '../registry/appRegistry';
 import { prepareAppAction } from '../registry/chatActions';
 import { listConnections } from '../registry/connections';
 import { generativeUiWidget, intentForWidget, type UiWidget } from '../registry/widgets';
-import { JEENU_CONTEXT_KEY, jeenuAgent } from './agents/jeenu';
+import { ASSISTANT_NAME_KEY, JEENU_CONTEXT_KEY, jeenuAgent } from './agents/jeenu';
 import { CHAT_TURN_KEY, type ChatTurn } from './tools/context';
 
 export interface ChatResult {
@@ -20,17 +20,21 @@ export interface ChatResult {
   intent: string;
   uiWidget: UiWidget | null;
   invalidateScreens: string[];
+  /** Null until the owner names their assistant. */
+  assistantName: string | null;
 }
 
 interface TurnOutput {
   replyText: string;
   widget: UiWidget | null;
   invalidateScreens: string[];
+  assistantName?: string;
 }
 
 async function onboardingPrompt(tenant: TenantRow): Promise<TurnOutput> {
+  const greeting = tenant.assistantName ? `Vanakkam! I'm ${tenant.assistantName}.` : "Vanakkam! I'm your new AI Assistant — first, give me a name.";
   return {
-    replyText: `Vanakkam! I'm Jeenu. Answer a few quick questions about ${tenant.businessName} and I'll set up your AI sales assistant, follow-ups and ads.`,
+    replyText: `${greeting} Answer a few quick questions about ${tenant.businessName} and I'll set up your AI sales assistant, follow-ups and ads.`,
     widget: onboardingWidget(),
     invalidateScreens: []
   };
@@ -76,7 +80,8 @@ async function onboardingTurn(tenantId: string, profileId: string, answers: Reco
         { kind: 'actions', buttons: setup.quickActions.slice(0, 3).map((q, i) => ({ label: q.label, prompt: q.prompt, primary: i === 0 })) }
       ]
     }),
-    invalidateScreens: ['TASKS_HUB', 'LIVE_ACTIVITIES']
+    invalidateScreens: ['TASKS_HUB', 'LIVE_ACTIVITIES'],
+    ...(tenant.assistantName ? { assistantName: tenant.assistantName } : {})
   };
 }
 
@@ -114,7 +119,10 @@ async function buildAgentContext(tenant: TenantRow): Promise<string> {
     `Now: ${formatIst(new Date())} IST.`,
     `Business: ${biz.name} — ${biz.category}; sells ${biz.products}; city ${biz.city || 'unknown'}; price range ${biz.priceRange || 'unknown'}; goal ${goal || 'unknown'}.`,
     `Customer languages: ${tenant.customerLanguages.join(', ') || 'unknown'}.`,
-    playbook ? `Customer-facing persona: ${playbook.persona.name}, ${playbook.persona.tone}.` : '',
+    tenant.assistantName
+      ? ''
+      : "The owner hasn't named you yet. Early in this conversation, ask once what name they'd like for you, then save it with set_assistant_name.",
+    playbook ? `Your tone with customers: ${playbook.persona.tone}.` : '',
     `Connected apps: ${connected.join(', ') || 'none yet'}.`,
     pending.length ? `${pending.length} actions are waiting for the owner's approval.` : ''
   ]
@@ -126,6 +134,7 @@ async function agentTurn(tenant: TenantRow, profileId: string, sessionId: string
   const turn: ChatTurn = { tenantId: tenant.id, profileId, widgets: [], invalidateScreens: new Set() };
   const requestContext = new RequestContext();
   requestContext.set(CHAT_TURN_KEY, turn);
+  requestContext.set(ASSISTANT_NAME_KEY, assistantNameOf(tenant));
   requestContext.set(JEENU_CONTEXT_KEY, await buildAgentContext(tenant));
   try {
     const out = await jeenuAgent.generate(message, {
@@ -137,7 +146,8 @@ async function agentTurn(tenant: TenantRow, profileId: string, sessionId: string
     return {
       replyText: out.text?.trim() || (widget ? 'Here you go.' : "Sorry, I couldn't work that out. Could you rephrase?"),
       widget,
-      invalidateScreens: [...turn.invalidateScreens]
+      invalidateScreens: [...turn.invalidateScreens],
+      ...(turn.assistantName ? { assistantName: turn.assistantName } : {})
     };
   } catch (error) {
     console.error('[jeenu] agent turn failed:', errorMessage(error));
@@ -145,7 +155,8 @@ async function agentTurn(tenant: TenantRow, profileId: string, sessionId: string
     return {
       replyText: widget ? 'Here is what I have so far.' : 'I hit a problem reaching my AI brain. Please try again in a moment.',
       widget,
-      invalidateScreens: [...turn.invalidateScreens]
+      invalidateScreens: [...turn.invalidateScreens],
+      ...(turn.assistantName ? { assistantName: turn.assistantName } : {})
     };
   }
 }
@@ -179,6 +190,7 @@ export async function handleChat(tenantId: string, profileId: string, payload: {
     replyText: output.replyText,
     intent,
     uiWidget: output.widget,
-    invalidateScreens: output.invalidateScreens
+    invalidateScreens: output.invalidateScreens,
+    assistantName: output.assistantName ?? (tenant.assistantName?.trim() || null)
   };
 }

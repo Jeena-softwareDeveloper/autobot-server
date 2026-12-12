@@ -7,13 +7,18 @@ import { lookupAppSchema } from '../tools/lookupAppSchema';
 import { manageLeadsAndCalls } from '../tools/manageLeadsAndCalls';
 import { runDynamicAppAction } from '../tools/runDynamicAppAction';
 import { scheduleFollowupFlow } from '../tools/scheduleFollowupFlow';
+import { setAssistantName } from '../tools/setAssistantName';
+import { DEFAULT_ASSISTANT_NAME } from '../../domain/tenants';
 
 export const JEENU_CONTEXT_KEY = 'jeenuContext';
+export const ASSISTANT_NAME_KEY = 'assistantName';
 
 const deepseek = createOpenAI({ name: 'deepseek', apiKey: env.DEEPSEEK_API_KEY, baseURL: env.DEEPSEEK_BASE_URL });
 
-const BASE_INSTRUCTIONS = `You are Jeenu, the AI business assistant inside the Jeenora app for small Indian businesses.
-Everything happens in this chat: ads, WhatsApp, AI voice calls, leads, follow-ups and any connected app.
+const identity = (name: string) => `You are ${name}, the AI business assistant inside the Jeenora app for small Indian businesses.
+Always call yourself ${name}. If the owner gives you a new name or asks to rename you, call set_assistant_name.`;
+
+const BASE_INSTRUCTIONS = `Everything happens in this chat: ads, WhatsApp, AI voice calls, leads, follow-ups and any connected app.
 
 How to work:
 - Use tools for anything about apps, leads, calls or follow-ups. Never invent data, IDs, results or app capabilities.
@@ -27,17 +32,21 @@ How to work:
 
 export const jeenuAgent = new Agent({
   id: 'jeenu',
-  name: 'Jeenu',
+  name: 'Business AI Assistant',
   instructions: ({ requestContext }) => {
+    const name = requestContext?.get(ASSISTANT_NAME_KEY);
     const ctx = requestContext?.get(JEENU_CONTEXT_KEY);
-    return typeof ctx === 'string' && ctx ? `${BASE_INSTRUCTIONS}\n\n${ctx}` : BASE_INSTRUCTIONS;
+    return [identity(typeof name === 'string' && name ? name : DEFAULT_ASSISTANT_NAME), BASE_INSTRUCTIONS, typeof ctx === 'string' ? ctx : '']
+      .filter(Boolean)
+      .join('\n\n');
   },
   model: deepseek.chat(readEnv('JEENU_MODEL') ?? 'deepseek-chat'),
   tools: {
     lookup_app_schema: lookupAppSchema,
     run_dynamic_app_action: runDynamicAppAction,
     manage_leads_and_calls: manageLeadsAndCalls,
-    schedule_followup_flow: scheduleFollowupFlow
+    schedule_followup_flow: scheduleFollowupFlow,
+    set_assistant_name: setAssistantName
   },
   memory: new Memory({ storage, options: { lastMessages: 20 } })
 });

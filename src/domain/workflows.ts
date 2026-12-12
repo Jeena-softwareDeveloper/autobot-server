@@ -102,7 +102,7 @@ export function triggerLabel(trigger: Record<string, any>): string {
     const days = Array.isArray(trigger['weekdays']) ? (trigger['weekdays'] as number[]).map((d) => WEEKDAYS[d]).join(', ') : 'Every day';
     return `${days} at ${at}`;
   }
-  if (trigger['type'] === 'manual') return 'When Jeenu schedules it for a lead';
+  if (trigger['type'] === 'manual') return 'When your AI Assistant schedules it for a lead';
   const base = EVENT_LABELS[String(trigger['event'])] ?? String(trigger['event'] ?? 'On event');
   const statuses = trigger['filter']?.['statusIn'] as string[] | undefined;
   const outcomes = trigger['filter']?.['outcomeIn'] as string[] | undefined;

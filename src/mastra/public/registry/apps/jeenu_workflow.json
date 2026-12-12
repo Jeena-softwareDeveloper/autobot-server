@@ -1,6 +1,6 @@
 {
   "appKey": "jeenu_workflow",
-  "displayName": "Jeenu Automations",
+  "displayName": "AI Assistant Automations",
   "description": "Built-in automation steps: owner tasks and WhatsApp broadcasts that need approval.",
   "category": "PRODUCTIVITY",
   "hidden": true,

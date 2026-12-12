@@ -2,9 +2,10 @@
   "guidedQuestions": {
     "workflowKey": "business_onboarding",
     "title": "Let's set up your business",
-    "subtitle": "Jeenu uses this to build your AI sales assistant, follow-ups and ads.",
+    "subtitle": "Your AI Assistant uses this to build your sales assistant, follow-ups and ads.",
     "submitLabel": "Build my setup",
     "questions": [
+      { "id": "assistantName", "label": "What name would you like for your AI Assistant?", "type": "text", "required": true, "placeholder": "e.g. Priya, Anbu, Raja" },
       { "id": "businessCategory", "label": "Business type", "type": "choice", "required": true, "allowCustom": true, "options": [
         { "label": "Retail / Kirana", "value": "Retail / Kirana" },
         { "label": "Wholesale & Trading", "value": "Wholesale & Trading" },
@@ -80,9 +81,8 @@
     }
   ],
   "persona": {
-    "name": "Jeenu",
     "role": "Sales assistant for {{business.name}}",
-    "intro": "Vanakkam! I'm Jeenu from {{business.name}}. How can I help you today?",
+    "intro": "Vanakkam! I'm {{business.assistantName}} from {{business.name}}. How can I help you today?",
     "tone": "Warm, short and helpful",
     "doList": ["Reply within the business hours promise", "Ask one question at a time", "Share prices only from the business profile"],
     "dontList": ["Never promise discounts the owner didn't approve", "Never share other customers' details", "Never argue — offer a call instead"]
