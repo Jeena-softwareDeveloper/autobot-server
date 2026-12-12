@@ -179,6 +179,11 @@ export async function executeAction(params: ExecuteParams): Promise<ExecuteResul
       Object.assign(ctx, await runResolvers(params.tenantId, action.resolve ?? {}, ctx));
       if (action.steps?.length) await runHttpSteps(action.steps, ctx, { demo });
       result = (render(action.result ?? '{{steps}}', ctx) as Record<string, unknown>) ?? {};
+      if (!result['providerCallId']) {
+        const call = (ctx['steps'] as Record<string, any> | undefined)?.['call'];
+        const fallbackId = call?.attempt_id ?? call?.execution_id ?? call?.id ?? call?.call_id;
+        if (fallbackId) result['providerCallId'] = String(fallbackId);
+      }
       if (demo) result['demo'] = true;
 
       const invalidate = await runEffects(action.effects ?? [], {

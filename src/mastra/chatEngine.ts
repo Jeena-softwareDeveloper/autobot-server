@@ -9,7 +9,14 @@ import { appStatus, getBaseApps, getApp } from '../registry/appRegistry';
 import { prepareAppAction } from '../registry/chatActions';
 import { listConnections } from '../registry/connections';
 import { generativeUiWidget, intentForWidget, type UiWidget } from '../registry/widgets';
-import { ASSISTANT_NAME_KEY, JEENU_CONTEXT_KEY, jeenuAgent } from './agents/jeenu';
+import {
+  ASSISTANT_NAME_KEY,
+  JEENU_CONTEXT_KEY,
+  USE_GOOGLE_MODEL_KEY,
+  jeenuAgent,
+  resolveJeenuVisionModel,
+  shouldUseGoogleProvider
+} from './agents/jeenu';
 import { CHAT_TURN_KEY, type ChatTurn } from './tools/context';
 
 export interface ChatResult {
@@ -24,11 +31,125 @@ export interface ChatResult {
   assistantName: string | null;
 }
 
+export interface ChatAttachmentInput {
+  url?: string;
+  data?: string;
+  mimeType: string;
+  name?: string;
+}
+
 interface TurnOutput {
   replyText: string;
   widget: UiWidget | null;
   invalidateScreens: string[];
   assistantName?: string;
+}
+
+type MultimodalPart =
+  | { type: 'text'; text: string }
+  | { type: 'image'; image: string | Uint8Array; mimeType?: string }
+  | { type: 'file'; data: string | Uint8Array | URL; mimeType: string; filename?: string };
+
+const MAX_ATTACHMENTS = 4;
+const ALLOWED_IMAGE_PREFIX = 'image/';
+const ALLOWED_PDF = 'application/pdf';
+
+function stripDataUrlPrefix(value: string): string {
+  const match = /^data:[^;]+;base64,(.+)$/i.exec(value.trim());
+  return match?.[1] ?? value.trim();
+}
+
+function decodeBase64(data: string): Uint8Array {
+  return Uint8Array.from(Buffer.from(stripDataUrlPrefix(data), 'base64'));
+}
+
+export function parseChatAttachments(raw: unknown): ChatAttachmentInput[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+
+  const parsed: ChatAttachmentInput[] = [];
+  for (const item of raw.slice(0, MAX_ATTACHMENTS)) {
+    if (!item || typeof item !== 'object') {
+      continue;
+    }
+    const row = item as Record<string, unknown>;
+    const mimeType = typeof row['mimeType'] === 'string' ? row['mimeType'].trim().toLowerCase() : '';
+    if (!mimeType) {
+      continue;
+    }
+    const isImage = mimeType.startsWith(ALLOWED_IMAGE_PREFIX);
+    const isPdf = mimeType === ALLOWED_PDF;
+    if (!isImage && !isPdf) {
+      continue;
+    }
+
+    const url = typeof row['url'] === 'string' ? row['url'].trim() : '';
+    const data = typeof row['data'] === 'string' ? row['data'].trim() : '';
+    if (!url && !data) {
+      continue;
+    }
+
+    const name = typeof row['name'] === 'string' ? row['name'].trim() : undefined;
+    parsed.push({
+      mimeType,
+      ...(url ? { url } : {}),
+      ...(data ? { data } : {}),
+      ...(name ? { name } : {})
+    });
+  }
+  return parsed;
+}
+
+function buildMultimodalParts(message: string, attachments: ChatAttachmentInput[]): MultimodalPart[] {
+  const parts: MultimodalPart[] = [
+    {
+      type: 'text',
+      text:
+        message.trim() ||
+        'Please review the attached file(s). Extract useful business details (prices, products, invoice totals, contact info) and help me act on them.'
+    }
+  ];
+
+  for (const attachment of attachments) {
+    const mimeType = attachment.mimeType;
+    if (mimeType.startsWith(ALLOWED_IMAGE_PREFIX)) {
+      if (attachment.url) {
+        parts.push({ type: 'image', image: attachment.url, mimeType });
+      } else if (attachment.data) {
+        parts.push({ type: 'image', image: decodeBase64(attachment.data), mimeType });
+      }
+      continue;
+    }
+
+    if (mimeType === ALLOWED_PDF) {
+      if (attachment.url) {
+        parts.push({
+          type: 'file',
+          data: attachment.url,
+          mimeType,
+          ...(attachment.name ? { filename: attachment.name } : {})
+        });
+      } else if (attachment.data) {
+        parts.push({
+          type: 'file',
+          data: decodeBase64(attachment.data),
+          mimeType,
+          ...(attachment.name ? { filename: attachment.name } : {})
+        });
+      }
+    }
+  }
+
+  return parts;
+}
+
+function attachmentSummary(attachments: ChatAttachmentInput[]): string {
+  if (attachments.length === 0) {
+    return '';
+  }
+  const labels = attachments.map((item, index) => item.name?.trim() || `file-${index + 1}`);
+  return `[Attached: ${labels.join(', ')}]`;
 }
 
 async function onboardingPrompt(tenant: TenantRow): Promise<TurnOutput> {
@@ -130,17 +251,37 @@ async function buildAgentContext(tenant: TenantRow): Promise<string> {
     .join('\n');
 }
 
-async function agentTurn(tenant: TenantRow, profileId: string, sessionId: string, message: string): Promise<TurnOutput> {
+async function agentTurn(
+  tenant: TenantRow,
+  profileId: string,
+  sessionId: string,
+  message: string,
+  attachments: ChatAttachmentInput[] = []
+): Promise<TurnOutput> {
   const turn: ChatTurn = { tenantId: tenant.id, profileId, widgets: [], invalidateScreens: new Set() };
+  const useGoogle = shouldUseGoogleProvider(attachments.length > 0);
   const requestContext = new RequestContext();
   requestContext.set(CHAT_TURN_KEY, turn);
   requestContext.set(ASSISTANT_NAME_KEY, assistantNameOf(tenant));
   requestContext.set(JEENU_CONTEXT_KEY, await buildAgentContext(tenant));
+  requestContext.set(USE_GOOGLE_MODEL_KEY, useGoogle);
+
+  const prompt =
+    attachments.length > 0
+      ? [
+          {
+            role: 'user' as const,
+            content: buildMultimodalParts(message, attachments)
+          }
+        ]
+      : message;
+
   try {
-    const out = await jeenuAgent.generate(message, {
+    const out = await jeenuAgent.generate(prompt, {
       memory: { thread: sessionId, resource: tenant.id },
       requestContext,
-      maxSteps: 6
+      maxSteps: 6,
+      ...(useGoogle ? { model: resolveJeenuVisionModel() } : {})
     });
     const widget = turn.widgets.at(-1) ?? null;
     return {
@@ -161,26 +302,41 @@ async function agentTurn(tenant: TenantRow, profileId: string, sessionId: string
   }
 }
 
-export async function handleChat(tenantId: string, profileId: string, payload: { message?: unknown; sessionId?: unknown }): Promise<ChatResult> {
+export async function handleChat(
+  tenantId: string,
+  profileId: string,
+  payload: { message?: unknown; sessionId?: unknown; attachments?: unknown }
+): Promise<ChatResult> {
   const message = typeof payload.message === 'string' ? payload.message.trim() : '';
-  if (!message) throw AppError.badRequest('Message is required', 'MESSAGE_REQUIRED');
+  const attachments = parseChatAttachments(payload.attachments);
+  if (!message && attachments.length === 0) {
+    throw AppError.badRequest('Message is required', 'MESSAGE_REQUIRED');
+  }
+  if (attachments.length > 0 && shouldUseGoogleProvider(true) && !process.env.GOOGLE_API_KEY?.trim()) {
+    throw AppError.badRequest(
+      'Image and PDF chat needs GOOGLE_API_KEY configured on the server.',
+      'GOOGLE_API_KEY_REQUIRED'
+    );
+  }
+
   const tenant = await getTenant(tenantId);
   if (!tenant) throw AppError.notFound('Business not found', 'TENANT_NOT_FOUND');
   const sessionId = await ensureActiveSession(tenantId, profileId, typeof payload.sessionId === 'string' ? payload.sessionId : null);
 
   const submitted = parseSubmittedAnswers(message);
   let output: TurnOutput | null = null;
-  if (submitted?.workflowKey === onboardingTemplate().guidedQuestions.workflowKey) {
+  if (attachments.length === 0 && submitted?.workflowKey === onboardingTemplate().guidedQuestions.workflowKey) {
     output = await onboardingTurn(tenantId, profileId, submitted.answers);
-  } else if (submitted) {
+  } else if (attachments.length === 0 && submitted) {
     output = await guidedActionTurn(tenantId, profileId, submitted.workflowKey, submitted.answers);
   }
-  if (!output && needsOnboarding(tenant)) output = await onboardingPrompt(tenant);
-  output ??= await agentTurn(tenant, profileId, sessionId, message);
+  if (!output && needsOnboarding(tenant) && attachments.length === 0) output = await onboardingPrompt(tenant);
+  output ??= await agentTurn(tenant, profileId, sessionId, message, attachments);
 
+  const persistedUserText = [attachmentSummary(attachments), message].filter(Boolean).join('\n').trim() || attachmentSummary(attachments);
   const intent = intentForWidget(output.widget);
   const [userMessageId, assistantMessageId] = await appendMessages(tenantId, profileId, sessionId, [
-    { role: 'user', text: message },
+    { role: 'user', text: persistedUserText },
     { role: 'assistant', text: output.replyText, intent, uiWidget: output.widget }
   ]);
   return {

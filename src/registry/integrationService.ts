@@ -2,6 +2,11 @@ import { query } from '../db/pool';
 import { AppError, errorMessage } from '../lib/errors';
 import { istDayStart } from '../lib/ist';
 import { getPath, render } from '../lib/template';
+import {
+  assignPhoneFromPool,
+  isSarvamConfigured,
+  releasePhoneFromPool
+} from '../integrations/sarvamVoice';
 import { appStatus, getApp, managedMode } from './appRegistry';
 import { disconnect, getConnection, saveConnection, updateConnectionMetadata } from './connections';
 import { executeAction, isExecutable } from './executor';
@@ -64,14 +69,46 @@ export async function autoCreateApp(tenantId: string, profileId: string, appKey:
     throw AppError.unavailable(`${app.displayName} can't be switched on with managed keys right now.`, 'MANAGED_UNAVAILABLE');
   }
   const accountLabel = `${app.managed?.accountLabel ?? app.displayName}${mode === 'demo' ? ' (Demo)' : ''}`;
+  const metadata: Record<string, unknown> = {
+    managed: Boolean(app.managed),
+    managedMode: mode,
+    skillEnabled: true
+  };
+
+  if (app.managed?.phonePool === 'sarvam') {
+    if (isSarvamConfigured()) {
+      const phone = await assignPhoneFromPool(tenantId);
+      metadata['assignedPhoneNumber'] = phone.phoneNumber;
+      metadata['appId'] = phone.appId;
+      metadata['appVersion'] = phone.appVersion;
+      metadata['deploymentId'] = phone.deploymentId;
+      metadata['fromNumber'] = phone.phoneNumber;
+    } else if (mode === 'demo') {
+      // Demo path without live Sarvam keys still needs assignedPhoneNumber so the call step `when` matches.
+      metadata['assignedPhoneNumber'] = '+910000000000';
+      metadata['appId'] = 'demo-agent';
+      metadata['appVersion'] = 1;
+      metadata['fromNumber'] = '+910000000000';
+    }
+  }
+
   await saveConnection({
     tenantId,
     profileId,
     appKey,
     accountLabel,
-    metadata: { managed: Boolean(app.managed), managedMode: mode, skillEnabled: true }
+    metadata
   });
-  return { mode: 'CONNECTED' as const, appKey, connected: true as const, accountLabel, managed: true as const };
+  return {
+    mode: 'CONNECTED' as const,
+    appKey,
+    connected: true as const,
+    accountLabel,
+    managed: true as const,
+    assignedPhoneNumber: typeof metadata['assignedPhoneNumber'] === 'string' ? metadata['assignedPhoneNumber'] : null,
+    appId: typeof metadata['appId'] === 'string' ? metadata['appId'] : null,
+    appVersion: typeof metadata['appVersion'] === 'number' ? metadata['appVersion'] : null
+  };
 }
 
 export async function setAppActive(tenantId: string, appKey: string, active: boolean) {
@@ -83,8 +120,11 @@ export async function setAppActive(tenantId: string, appKey: string, active: boo
 }
 
 export async function disconnectApp(tenantId: string, appKey: string) {
-  await requireApp(appKey, tenantId);
+  const app = await requireApp(appKey, tenantId);
   if (!(await disconnect(tenantId, appKey))) throw AppError.notFound('App is not connected', 'APP_NOT_CONNECTED');
+  if (app.managed?.phonePool === 'sarvam') {
+    await releasePhoneFromPool(tenantId).catch((error) => console.error('[integrations] phone pool release failed:', errorMessage(error)));
+  }
   dashboardCache.delete(`${tenantId}:${appKey}`);
   return { disconnected: true as const };
 }

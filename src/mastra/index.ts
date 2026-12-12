@@ -4,6 +4,7 @@ import { env } from '../config/env';
 import { ensureServerTables } from '../db/pool';
 import { startWorkflowEngine } from '../domain/workflowEngine';
 import { restApp } from '../http/app';
+import { startSarvamPoolSync } from '../integrations/sarvamVoice';
 import { jeenuAgent } from './agents/jeenu';
 import { storage } from './storage';
 
@@ -21,5 +22,7 @@ export const mastra = new Mastra({
   }
 });
 
-void ensureServerTables().catch((error) => console.error('[startup] could not ensure server tables:', error));
+void ensureServerTables()
+  .then(() => startSarvamPoolSync())
+  .catch((error) => console.error('[startup] could not ensure server tables:', error));
 if (env.SCHEDULER_ENABLED) startWorkflowEngine();

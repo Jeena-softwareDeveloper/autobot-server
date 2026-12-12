@@ -71,6 +71,8 @@ export interface ManagedSpec {
   allowDemo?: boolean;
   accountLabel: string;
   credentials: Record<string, string>;
+  /** When set, 1-tap connect assigns a number from the named phone pool (e.g. sarvam). */
+  phonePool?: 'sarvam';
 }
 
 export interface LiveDashboardSpec {

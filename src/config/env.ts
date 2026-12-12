@@ -4,6 +4,15 @@ import { z } from 'zod';
 // Explicit call: the Mastra bundler drops side-effect-only `import 'dotenv/config'`.
 config({ quiet: true });
 
+// Mastra's Google model router reads GOOGLE_API_KEY (or GOOGLE_GENERATIVE_AI_API_KEY).
+if (!process.env.GOOGLE_API_KEY?.trim()) {
+  const geminiKey =
+    process.env.GEMINI_API_KEY?.trim() || process.env.GOOGLE_GENERATIVE_AI_API_KEY?.trim();
+  if (geminiKey) {
+    process.env.GOOGLE_API_KEY = geminiKey;
+  }
+}
+
 const optional = z
   .string()
   .trim()
@@ -19,12 +28,21 @@ const schema = z.object({
   DEEPSEEK_API_KEY: z.string().min(1),
   DEEPSEEK_BASE_URL: z.string().url().default('https://api.deepseek.com/v1'),
   DEEPSEEK_MODEL: z.string().default('deepseek-chat'),
+  GOOGLE_API_KEY: optional,
+  JEENU_PROVIDER: optional,
+  JEENU_MODEL: optional,
+  JEENU_VISION_MODEL: optional,
   SERVER_PUBLIC_BASE_URL: z.string().url().default('http://localhost:4000'),
   APP_DEEP_LINK_SCHEME: z.string().default('jeenora'),
   META_APP_SECRET: optional,
   META_WEBHOOK_VERIFY_TOKEN: optional,
   WHATSAPP_WEBHOOK_VERIFY_TOKEN: optional,
   VOICE_WEBHOOK_SECRET: optional,
+  SARVAM_API_KEY: optional,
+  SARVAM_ORG_ID: optional,
+  SARVAM_WORKSPACE_ID: optional,
+  SARVAM_CONNECTION_ID: optional,
+  SARVAM_WEBHOOK_SECRET: optional,
   DEV_FIXED_OTP: optional,
   DEMO_MODE: z
     .string()

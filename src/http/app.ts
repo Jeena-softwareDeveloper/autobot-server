@@ -9,7 +9,14 @@ import { workspaceRoutes } from './routes/workspace';
 
 export const API_PREFIX = '/api/v1';
 
-const PUBLIC = [/^\/auth\//, /^\/health$/, /^\/integrations\/oauth\/callback$/, /^\/tenants\/oauth\/[^/]+\/callback$/, /^\/oauth\/whatsapp\/callback$/];
+const PUBLIC = [
+  /^\/auth\//,
+  /^\/health$/,
+  /^\/integrations\/oauth\/callback$/,
+  /^\/tenants\/oauth\/[^/]+\/callback$/,
+  /^\/oauth\/whatsapp\/callback$/,
+  /^\/webhooks\//
+];
 // Signed in, but no business selected yet (login, tenant picker, onboarding).
 const PROFILE_ONLY = [/^\/profiles\//, /^\/tenants\/mine$/, /^\/tenants$/, /^\/tenant\//];
 
@@ -33,7 +40,8 @@ const api = new Hono<AppEnv>()
   .route('/', oauthCallbackRoutes)
   .route('/', profileRoutes)
   .route('/', integrationRoutes)
-  .route('/', workspaceRoutes);
+  .route('/', workspaceRoutes)
+  .route('/', webhookRoutes);
 
 export const restApp = new Hono()
   .use('*', cors({ origin: '*', allowHeaders: ['Authorization', 'Content-Type', 'x-tenant-id'], allowMethods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'] }))

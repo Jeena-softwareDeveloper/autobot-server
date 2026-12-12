@@ -60,7 +60,21 @@ export function ensureServerTables(): Promise<void> {
          source text not null,
          received_at timestamptz not null default now()
        );
-       alter table "TenantAiProfile" add column if not exists "assistantName" text;`
+       alter table "TenantAiProfile" add column if not exists "assistantName" text;
+       create table if not exists "PhoneNumberPool" (
+         id uuid primary key default gen_random_uuid(),
+         "phoneNumber" text not null unique,
+         "appId" text not null,
+         "appVersion" integer not null,
+         "deploymentId" text not null,
+         "isActive" boolean not null default true,
+         "assignedTenantId" uuid null,
+         "syncedAt" timestamptz not null default now(),
+         "createdAt" timestamptz not null default now(),
+         "updatedAt" timestamptz not null default now()
+       );
+       create index if not exists "PhoneNumberPool_assignedTenantId_idx" on "PhoneNumberPool" ("assignedTenantId");
+       create index if not exists "PhoneNumberPool_active_available_idx" on "PhoneNumberPool" ("isActive", "assignedTenantId");`
     )
     .then(() => undefined)
     .catch((error) => {

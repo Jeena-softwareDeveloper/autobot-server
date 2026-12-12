@@ -185,6 +185,24 @@ export async function processVoiceWebhook(payload: Record<string, unknown>, appK
     return v === undefined || v === null || v === '' ? null : v;
   };
   const duration = Number(field('durationSec'));
+  const transcriptRaw = field('transcript');
+  const transcript =
+    typeof transcriptRaw === 'string'
+      ? transcriptRaw
+      : transcriptRaw
+        ? JSON.stringify(transcriptRaw)
+        : null;
+  const summaryRaw = field('summary');
+  const summary =
+    typeof summaryRaw === 'string'
+      ? summaryRaw
+      : summaryRaw && typeof summaryRaw === 'object'
+        ? JSON.stringify(summaryRaw)
+        : summaryRaw != null
+          ? String(summaryRaw)
+          : null;
+  const outcomeRaw = field('outcome');
+  const outcome = outcomeRaw == null ? null : String(outcomeRaw);
   await query(
     `update "AiVoiceCall" set status = coalesce($2, status), summary = coalesce($3, summary), transcript = coalesce($4, transcript),
        "durationSec" = coalesce($5, "durationSec"), "recordingUrl" = coalesce($6, "recordingUrl"), outcome = coalesce($7, outcome),
@@ -193,11 +211,11 @@ export async function processVoiceWebhook(payload: Record<string, unknown>, appK
     [
       call.id,
       status,
-      field('summary') as string | null,
-      typeof field('transcript') === 'string' ? field('transcript') : field('transcript') ? JSON.stringify(field('transcript')) : null,
+      summary,
+      transcript,
       Number.isFinite(duration) && duration > 0 ? Math.round(duration) : null,
       field('recordingUrl') as string | null,
-      field('outcome') as string | null
+      outcome
     ]
   );
 

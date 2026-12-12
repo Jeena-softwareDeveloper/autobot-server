@@ -7,23 +7,22 @@
   "category": "COMMUNICATION",
   "featured": true,
   "featuredRank": 3,
-  "aliases": ["call", "voice", "ai call", "phone call", "bolna"],
+  "aliases": ["call", "voice", "ai call", "phone call", "bolna", "sarvam", "samvaad"],
   "auth": {
     "authType": "API_KEY",
     "credentialFields": [
-      { "key": "apiKey", "label": "Bolna API key", "required": true, "secret": true },
+      { "key": "apiKey", "label": "Bolna API key (BYOK)", "required": true, "secret": true },
       { "key": "agentId", "label": "Bolna agent ID", "required": true },
       { "key": "fromNumber", "label": "Caller ID number (optional)", "required": false, "placeholder": "+9180XXXXXXXX" }
     ]
   },
   "managed": {
-    "requiredEnv": ["BOLNA_API_KEY", "BOLNA_AGENT_ID"],
+    "requiredEnv": ["SARVAM_API_KEY", "SARVAM_ORG_ID", "SARVAM_WORKSPACE_ID", "SARVAM_CONNECTION_ID"],
     "allowDemo": true,
     "accountLabel": "Jeenora Managed AI Voice",
+    "phonePool": "sarvam",
     "credentials": {
-      "apiKey": "{{env.BOLNA_API_KEY}}",
-      "agentId": "{{env.BOLNA_AGENT_ID}}",
-      "fromNumber": "{{env.BOLNA_FROM_NUMBER}}"
+      "apiKey": "{{env.SARVAM_API_KEY}}"
     }
   },
   "actions": [
@@ -51,6 +50,46 @@
       "steps": [
         {
           "id": "call",
+          "when": "{{metadata.assignedPhoneNumber}}",
+          "method": "POST",
+          "url": "https://apps.sarvam.ai/api/outbounds/v1/orgs/{{env.SARVAM_ORG_ID}}/workspaces/{{env.SARVAM_WORKSPACE_ID}}/outbounds",
+          "headers": { "X-API-Key": "{{env.SARVAM_API_KEY}}" },
+          "bodyType": "json",
+          "body": {
+            "app_config": {
+              "app_id": "{{metadata.appId}}",
+              "app_version": "{{metadata.appVersion}}",
+              "connection_config": {
+                "connection_id": "{{env.SARVAM_CONNECTION_ID}}",
+                "agent_phone_number": "{{metadata.assignedPhoneNumber}}"
+              },
+              "agent_variables": {
+                "lead_name": "{{lead.contactName}}",
+                "business_name": "{{tenant.businessName}}",
+                "assistant_name": "{{business.assistantName}}",
+                "objective": "{{inputs.objective}}",
+                "language": "{{inputs.languageCode}}",
+                "products": "{{business.products}}",
+                "city": "{{business.city}}",
+                "price_range": "{{business.priceRange}}"
+              }
+            },
+            "user_config": {
+              "user_phone_number": "{{lead.contactPhone}}"
+            },
+            "webhook_config": {
+              "url": "{{env.SERVER_PUBLIC_BASE_URL}}/api/v1/webhooks/voice-call",
+              "metadata": {
+                "tenantId": "{{tenant.id}}",
+                "leadId": "{{lead.id}}"
+              }
+            }
+          },
+          "demo": { "attempt_id": "demo-{{uuid}}", "status": "queued" }
+        },
+        {
+          "id": "call",
+          "when": "{{credentials.agentId}}",
           "method": "POST",
           "url": "{{env.BOLNA_API_BASE_URL|default:https://api.bolna.ai}}/call",
           "headers": { "Authorization": "Bearer {{credentials.apiKey}}" },
@@ -67,11 +106,11 @@
               "language": "{{inputs.languageCode}}"
             }
           },
-          "demo": { "execution_id": "demo-{{uuid}}", "status": "queued" }
+          "demo": { "attempt_id": "demo-{{uuid}}", "execution_id": "demo-{{uuid}}", "status": "queued" }
         }
       ],
       "result": {
-        "providerCallId": "{{steps.call.execution_id}}",
+        "providerCallId": "{{steps.call.attempt_id}}",
         "status": "INITIATED",
         "leadId": "{{lead.id}}",
         "to": "{{lead.contactPhone}}",
@@ -82,16 +121,16 @@
     }
   ],
   "webhook": {
-    "idPaths": ["execution_id", "id", "call_id"],
+    "idPaths": ["attempt_id", "execution_id", "id", "call_id"],
     "statusPath": "status",
-    "completedStatuses": ["completed", "call-disconnected", "ended"],
-    "failedStatuses": ["failed", "error", "no-answer", "busy", "canceled"],
+    "completedStatuses": ["connected", "completed", "call-disconnected", "ended"],
+    "failedStatuses": ["failed", "error", "no_answer", "no-answer", "busy", "canceled"],
     "fields": {
-      "summary": "summary",
-      "transcript": "transcript",
-      "durationSec": "telephony_data.duration|conversation_duration",
+      "summary": "final_agent_variables.summary|failure_reason|summary",
+      "transcript": "interaction_transcript|transcript",
+      "durationSec": "duration|telephony_data.duration|conversation_duration",
       "recordingUrl": "telephony_data.recording_url|recording_url",
-      "outcome": "extracted_data.outcome"
+      "outcome": "final_agent_variables.outcome|final_agent_variables.disposition|extracted_data.outcome"
     }
   },
   "liveDashboard": {
