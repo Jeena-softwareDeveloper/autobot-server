@@ -155,4 +155,5 @@ export function privacyPage() {
 /** Public HTML privacy policy for Meta App Review / Studio. */
 export const privacyRoutes = new Hono()
   .get('/privacy', () => privacyPage())
-  .get('/privacy-policy', (c) => c.redirect('/privacy', 302));
+  .get('/privacy-policy', (c) => c.redirect('/privacy', 302))
+  .get('/api/privacy', () => privacyPage());

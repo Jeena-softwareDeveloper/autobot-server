@@ -200,4 +200,5 @@ export function termsPage() {
 /** Public HTML terms of service for Meta App Review / Studio. */
 export const termsRoutes = new Hono()
   .get('/terms', () => termsPage())
-  .get('/terms-of-service', (c) => c.redirect('/terms', 302));
+  .get('/terms-of-service', (c) => c.redirect('/terms', 302))
+  .get('/api/terms', () => termsPage());

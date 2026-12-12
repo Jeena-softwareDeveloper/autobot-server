@@ -1,5 +1,6 @@
 import { Mastra } from '@mastra/core/mastra';
 import { registerApiRoute } from '@mastra/core/server';
+import type { Context, Next } from 'hono';
 import { env } from '../config/env';
 import { ensureServerTables } from '../db/pool';
 import { startWorkflowEngine } from '../domain/workflowEngine';
@@ -28,6 +29,29 @@ const publicRedirect = (path: string, to: string) =>
     handler: (c) => c.redirect(to, 302)
   });
 
+/** Normalize path for legal-page matching (strip trailing slash except root). */
+const normPath = (pathname: string) => {
+  if (pathname.length > 1 && pathname.endsWith('/')) return pathname.slice(0, -1);
+  return pathname;
+};
+
+/**
+ * Middleware short-circuit for Meta legal URLs.
+ * Runs before Mastra's catch-all `GET *` welcome HTML, so /privacy and /terms
+ * cannot fall through even if a custom route fails to register.
+ */
+const legalPagesMiddleware = async (c: Context, next: Next) => {
+  const method = c.req.method;
+  if (method !== 'GET' && method !== 'HEAD') return next();
+
+  const path = normPath(new URL(c.req.url).pathname);
+  if (path === '/privacy-policy') return c.redirect('/privacy', 302);
+  if (path === '/terms-of-service') return c.redirect('/terms', 302);
+  if (path === '/privacy' || path === '/api/privacy') return privacyPage();
+  if (path === '/terms' || path === '/api/terms') return termsPage();
+  return next();
+};
+
 export const mastra = new Mastra({
   agents: { jeenuAgent },
   storage,
@@ -37,14 +61,25 @@ export const mastra = new Mastra({
     apiPrefix: '/mastra',
     // Chat attachments (PDF/image base64) need headroom above the 4.5 MB default.
     bodySizeLimit: 15 * 1024 * 1024,
+    // Belt: intercept legal URLs before welcome catch-all.
+    middleware: [legalPagesMiddleware],
     apiRoutes: [
       mount('/api/v1/*'),
       mount('/webhooks/*'),
-      // Exact GET routes beat Mastra's welcome catch-all for Meta App Review URLs.
+      // Proven ALL+forward pattern (same as /webhooks/* which already works live).
+      mount('/privacy'),
+      mount('/privacy-policy'),
+      mount('/terms'),
+      mount('/terms-of-service'),
+      mount('/api/privacy'),
+      mount('/api/terms'),
+      // Exact GET handlers + redirects (belt-and-suspenders with middleware + mount).
       publicHtml('/privacy', privacyPage),
       publicRedirect('/privacy-policy', '/privacy'),
       publicHtml('/terms', termsPage),
-      publicRedirect('/terms-of-service', '/terms')
+      publicRedirect('/terms-of-service', '/terms'),
+      publicHtml('/api/privacy', privacyPage),
+      publicHtml('/api/terms', termsPage)
     ]
   }
 });
