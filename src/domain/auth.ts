@@ -115,6 +115,33 @@ function getMailer(): nodemailer.Transporter | null {
 
 const otpHash = (email: string, code: string) => sha256(`${email.toLowerCase()}:${code}`);
 
+function loginCodeMessage(code: string): { text: string; html: string } {
+  const text = ['Your Jeenora login code', '', code, '', 'This code expires in 10 minutes.', 'If you did not request it, you can ignore this email.'].join('\n');
+  const html = `<!DOCTYPE html>
+<html>
+  <body style="margin:0;padding:0;background:#f4f7fb;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f7fb;padding:32px 16px;">
+      <tr>
+        <td align="center">
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:480px;background:#ffffff;border-radius:16px;padding:32px 28px;">
+            <tr><td style="font-family:Arial,Helvetica,sans-serif;font-size:18px;font-weight:700;color:#0f172a;">Jeenora AI</td></tr>
+            <tr><td style="padding-top:12px;font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:22px;color:#334155;">Copy this code to sign in. It expires in 10 minutes.</td></tr>
+            <tr>
+              <td align="center" style="padding:28px 0 6px;">
+                <div style="display:inline-block;background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:16px 28px;font-family:Consolas,Menlo,monospace;font-size:32px;font-weight:700;letter-spacing:8px;color:#0f172a;user-select:all;-webkit-user-select:all;">${code}</div>
+              </td>
+            </tr>
+            <tr><td align="center" style="font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#64748b;">Select the code to copy it</td></tr>
+            <tr><td style="padding-top:24px;font-family:Arial,Helvetica,sans-serif;font-size:13px;line-height:20px;color:#94a3b8;">If you did not request this code, you can ignore this email.</td></tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>`;
+  return { text, html };
+}
+
 export async function sendEmailOtp(rawEmail: string, deviceId?: string) {
   const email = rawEmail?.trim().toLowerCase();
   if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw AppError.badRequest('Enter a valid email address', 'INVALID_EMAIL');
@@ -124,20 +151,24 @@ export async function sendEmailOtp(rawEmail: string, deviceId?: string) {
   );
   if ((recent?.n ?? 0) >= 5) throw new AppError(429, 'OTP_RATE_LIMITED', 'Too many codes requested. Please wait a few minutes.');
 
-  const fixed = env.NODE_ENV !== 'production' ? env.DEV_FIXED_OTP : undefined;
-  const code = fixed ?? randomOtp(6);
+  const transport = getMailer();
+  // A pinned code is only for local login when no mail server is configured.
+  // Every real email gets a new 6-digit code.
+  const devFallback = !transport && env.NODE_ENV !== 'production' ? env.DEV_FIXED_OTP : undefined;
+  const code = devFallback ?? randomOtp(6);
   const expiresAt = new Date(Date.now() + OTP_TTL_MS);
   await query(`insert into "EmailOtpSession" (email, "deviceId", "otpHash", "expiresAt") values ($1, $2, $3, $4)`, [email, deviceId ?? null, otpHash(email, code), expiresAt]);
 
-  const transport = getMailer();
   if (transport) {
+    const message = loginCodeMessage(code);
     await transport.sendMail({
       from: readEnv('MAIL_FROM') ?? readEnv('SMTP_USER'),
       to: email,
       subject: `${code} is your Jeenora login code`,
-      text: `Your Jeenora login code is ${code}. It expires in 10 minutes.`
+      text: message.text,
+      html: message.html
     });
-  } else if (!fixed) {
+  } else if (!devFallback) {
     throw AppError.unavailable('Email login is not configured on this server.', 'EMAIL_NOT_CONFIGURED');
   }
   return { sent: true, expiresAt: expiresAt.toISOString() };
