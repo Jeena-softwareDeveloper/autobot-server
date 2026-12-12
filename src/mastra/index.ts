@@ -20,7 +20,14 @@ export const mastra = new Mastra({
     apiPrefix: '/mastra',
     // Chat attachments (PDF/image base64) need headroom above the 4.5 MB default.
     bodySizeLimit: 15 * 1024 * 1024,
-    apiRoutes: [mount('/api/v1/*'), mount('/webhooks/*'), mount('/privacy'), mount('/privacy-policy')]
+    apiRoutes: [
+      mount('/api/v1/*'),
+      mount('/webhooks/*'),
+      mount('/privacy'),
+      mount('/privacy-policy'),
+      mount('/terms'),
+      mount('/terms-of-service')
+    ]
   }
 });
 

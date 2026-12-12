@@ -5,6 +5,7 @@ import { errorResponse, ok, requireAuth, requireTenant, type AppEnv } from './co
 import { authRoutes, profileRoutes } from './routes/auth';
 import { integrationRoutes, oauthCallbackRoutes } from './routes/integrations';
 import { privacyRoutes } from './routes/privacy';
+import { termsRoutes } from './routes/terms';
 import { webhookRoutes } from './routes/webhooks';
 import { workspaceRoutes } from './routes/workspace';
 
@@ -49,5 +50,6 @@ export const restApp = new Hono()
   .route(API_PREFIX, api)
   .route('/', webhookRoutes)
   .route('/', privacyRoutes)
+  .route('/', termsRoutes)
   .notFound((c) => c.json({ success: false, error: { code: 'NOT_FOUND', message: `No route for ${c.req.method} ${c.req.path}` } }, 404))
   .onError((error, c) => errorResponse(c, error));
