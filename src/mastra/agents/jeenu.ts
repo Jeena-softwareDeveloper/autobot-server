@@ -47,6 +47,15 @@ const BASE_INSTRUCTIONS = `Everything happens in this chat: ads, WhatsApp, AI vo
 - Attached photos/PDFs: read carefully; use details for ads, quotes, invoices, forms. When document text is provided in the message, treat it as ground truth.
 - Reply in the owner's language (Tamil, Tanglish, Hindi or English), warm and brief. ₹ and IST.`;
 
+const FORMAT_RULES = `Response style & layout rules:
+- NEVER use emojis anywhere in your reply (no smileys, rockets, fire, checkmarks, or icons in text).
+- Write in simple, everyday business language that any shop owner can scan in 3 seconds.
+- Structure every reply cleanly:
+  1. Start with a 1–2 line direct answer paragraph.
+  2. Use short bullet points (- **Label:** detail) when listing options, steps, or takeaways.
+  3. Use a clean Markdown table (max 3–4 short columns) whenever showing numbers, ad reports, lead lists, pricing, schedules, or comparisons.
+- Keep paragraphs short (max 2–3 lines). Avoid long walls of text.`;
+
 function stripGoogleProviderPrefix(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return DEFAULT_VISION_MODEL;
@@ -104,7 +113,12 @@ export const jeenuAgent = new Agent({
   instructions: ({ requestContext }) => {
     const name = requestContext?.get(ASSISTANT_NAME_KEY);
     const ctx = requestContext?.get(JEENU_CONTEXT_KEY);
-    return [identity(typeof name === 'string' && name ? name : DEFAULT_ASSISTANT_NAME), BASE_INSTRUCTIONS, typeof ctx === 'string' ? ctx : '']
+    return [
+      identity(typeof name === 'string' && name ? name : DEFAULT_ASSISTANT_NAME),
+      BASE_INSTRUCTIONS,
+      FORMAT_RULES,
+      typeof ctx === 'string' ? ctx : ''
+    ]
       .filter(Boolean)
       .join('\n\n');
   },
