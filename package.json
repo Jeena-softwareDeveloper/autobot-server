@@ -21,6 +21,7 @@
     "@mastra/memory": "^1.44.0",
     "@mastra/pg": "^1.40.1",
     "dotenv": "^18.0.10",
+    "googleapis": "^191.0.0",
     "hono": "^4.13.24",
     "jsonwebtoken": "^9.0.3",
     "nodemailer": "^7.0.13",

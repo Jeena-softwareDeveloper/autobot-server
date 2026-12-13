@@ -23,12 +23,19 @@ export function connectAppWidget(
   options: { requestedGoal?: string | null; searchQuery?: string | null; alternatives?: AppDefinition[]; connected?: Set<string> } = {}
 ): UiWidget {
   const managed = Boolean(managedMode(app));
+  const isGoogle =
+    app.appKey === 'google' ||
+    app.appKey === 'gmail' ||
+    app.appKey === 'google-sheets' ||
+    app.appKey === 'google-calendar';
   return {
     type: 'CONNECT_APP',
     data: {
-      appKey: app.appKey,
-      displayName: app.displayName,
-      description: app.tagline ?? app.description,
+      appKey: isGoogle ? 'google' : app.appKey,
+      displayName: isGoogle ? 'Google Workspace' : app.displayName,
+      description: isGoogle
+        ? 'Sheets, Calendar & Gmail — one Google login unlocks all three'
+        : (app.tagline ?? app.description),
       authType: app.auth.authType === 'NONE' ? 'CUSTOM' : app.auth.authType,
       hasPlatformCredentials: managed || app.auth.authType === 'OAUTH2',
       requestedGoal: options.requestedGoal ?? null,
@@ -45,7 +52,10 @@ export function connectAppWidget(
           hasPlatformCredentials: Boolean(managedMode(a)) || a.auth.authType === 'OAUTH2',
           connected: options.connected?.has(a.appKey) ?? false
         })),
-      connectEndpoint: `/integrations/${encodeURIComponent(app.appKey)}/${managed ? 'auto-create' : 'connect'}`
+      connectEndpoint: isGoogle
+        ? '/integrations/google/connect'
+        : `/integrations/${encodeURIComponent(app.appKey)}/${managed ? 'auto-create' : 'connect'}`,
+      ...(isGoogle ? { redirectPath: 'oauth-callback' } : {})
     }
   };
 }

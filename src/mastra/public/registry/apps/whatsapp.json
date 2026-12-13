@@ -10,8 +10,8 @@
   "aliases": ["whatsapp", "wa", "whatsapp business", "message", "whatsapp_cloud"],
   "auth": {
     "authType": "OAUTH2",
-    "authUrl": "https://www.facebook.com/v21.0/dialog/oauth",
-    "tokenUrl": "https://graph.facebook.com/v21.0/oauth/access_token",
+    "authUrl": "https://www.facebook.com/v26.0/dialog/oauth",
+    "tokenUrl": "https://graph.facebook.com/v26.0/oauth/access_token",
     "scopes": ["whatsapp_business_management", "whatsapp_business_messaging", "business_management"],
     "clientIdEnv": "META_APP_ID",
     "clientSecretEnv": "META_APP_SECRET",
@@ -24,13 +24,13 @@
       {
         "id": "debug",
         "method": "GET",
-        "url": "https://graph.facebook.com/v21.0/debug_token?input_token={{credentials.accessToken}}&access_token={{env.META_APP_ID}}|{{env.META_APP_SECRET}}",
+        "url": "https://graph.facebook.com/v26.0/debug_token?input_token={{credentials.accessToken}}&access_token={{env.META_APP_ID}}|{{env.META_APP_SECRET}}",
         "saveMetadata": { "wabaId": "data.granular_scopes[scope=whatsapp_business_management].target_ids.0" }
       },
       {
         "id": "phones",
         "method": "GET",
-        "url": "https://graph.facebook.com/v21.0/{{metadata.wabaId}}/phone_numbers?fields=id,display_phone_number,verified_name",
+        "url": "https://graph.facebook.com/v26.0/{{metadata.wabaId}}/phone_numbers?fields=id,display_phone_number,verified_name",
         "auth": "bearer",
         "account": { "externalAccountId": "data.0.id", "accountLabel": "data.0.verified_name" },
         "saveMetadata": {
@@ -68,7 +68,7 @@
         {
           "id": "send",
           "method": "POST",
-          "url": "https://graph.facebook.com/v21.0/{{metadata.phoneNumberId}}/messages",
+          "url": "https://graph.facebook.com/v26.0/{{metadata.phoneNumberId}}/messages",
           "auth": "bearer",
           "bodyType": "json",
           "body": {
@@ -96,7 +96,7 @@
         {
           "id": "send",
           "method": "POST",
-          "url": "https://graph.facebook.com/v21.0/{{metadata.phoneNumberId}}/messages",
+          "url": "https://graph.facebook.com/v26.0/{{metadata.phoneNumberId}}/messages",
           "auth": "bearer",
           "bodyType": "json",
           "body": {
@@ -119,7 +119,7 @@
         {
           "id": "templates",
           "method": "GET",
-          "url": "https://graph.facebook.com/v21.0/{{metadata.wabaId}}/message_templates?fields=name,status,language,category&limit=50",
+          "url": "https://graph.facebook.com/v26.0/{{metadata.wabaId}}/message_templates?fields=name,status,language,category&limit=50",
           "auth": "bearer"
         }
       ],

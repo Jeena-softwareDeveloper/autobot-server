@@ -1,10 +1,11 @@
 import { randomBytes } from 'node:crypto';
 import nodemailer from 'nodemailer';
 import { env, readEnv } from '../config/env';
-import { query, queryOne } from '../db/pool';
+import { query, queryOne, transaction } from '../db/pool';
 import { randomOtp, safeEqual, sha256 } from '../lib/crypto';
 import { AppError } from '../lib/errors';
 import { signToken, verifyToken } from '../lib/jwt';
+import { saveConnection } from '../registry/connections';
 import { listTenantsForProfile } from './tenants';
 
 const OTP_TTL_MS = 10 * 60_000;
@@ -230,6 +231,112 @@ export async function refreshAccessToken(refreshToken: string) {
   const profile = await queryOne<{ isActive: boolean }>(`select "isActive" from "Profile" where id = $1`, [profileId]);
   if (!profile?.isActive) throw AppError.unauthorized('Account not found or disabled', 'INVALID_REFRESH_TOKEN');
   return { accessToken: signToken('access', profileId) };
+}
+
+/** True only when both Meta App Review demo env vars are configured. */
+export function isReviewerDemoEnabled(): boolean {
+  return Boolean(env.REVIEWER_DEMO_EMAIL && env.REVIEWER_DEMO_PASSWORD);
+}
+
+/**
+ * Seeds (or repairs) a paywall-free, onboarding-complete workspace for the Meta reviewer.
+ * Optionally attaches META_SYSTEM_USER_TOKEN as the Meta Ads connection so Apps works without OAuth.
+ */
+async function ensureReviewerDemoWorkspace(profileId: string): Promise<void> {
+  const existing = await queryOne<{ tenantId: string }>(
+    `select m."tenantId" from "TenantMember" m
+     join "Tenant" t on t.id = m."tenantId"
+     where m."profileId" = $1
+     order by (m.role = 'OWNER') desc, m."createdAt" asc
+     limit 1`,
+    [profileId]
+  );
+
+  let tenantId = existing?.tenantId;
+  if (!tenantId) {
+    tenantId = await transaction(async (client) => {
+      const { rows } = await client.query(
+        `insert into "Tenant" (
+           "ownerProfileId", "businessName", "businessCategory", "businessDetails",
+           "productsOrServices", city, country, "currencyCode", "primaryGoal",
+           "onboardingCompleted", "onboardingStep", "planStatus", "updatedAt"
+         ) values (
+           $1, 'Jeenora Meta Review Demo', 'Marketing',
+           'Demo workspace for Meta Marketing API App Review.',
+           'Meta Ads campaigns, lead ads, insights', 'Coimbatore', 'IN', 'INR', 'MORE_LEADS',
+           true, 99, 'ACTIVE', now()
+         ) returning id`,
+        [profileId]
+      );
+      const id = rows[0].id as string;
+      await client.query(`insert into "TenantMember" ("tenantId", "profileId", role) values ($1, $2, 'OWNER')`, [id, profileId]);
+      await client.query(
+        `insert into "BotConfig" ("tenantId", "updatedByProfileId", "updatedAt") values ($1, $2, now()) on conflict do nothing`,
+        [id, profileId]
+      );
+      await client.query(
+        `insert into "TenantQuota" ("tenantId", "updatedByProfileId", "updatedAt") values ($1, $2, now()) on conflict do nothing`,
+        [id, profileId]
+      );
+      await client.query(
+        `insert into "TenantAiProfile" ("tenantId", "businessFingerprint", greeting, "assistantName", "updatedAt")
+         values ($1, 'meta-review-demo', 'Hi — I am Jeenu, ready to help with Meta Ads.', 'Jeenu', now())
+         on conflict ("tenantId") do nothing`,
+        [id]
+      );
+      return id;
+    });
+  } else {
+    await query(
+      `update "Tenant" set
+         "planStatus" = 'ACTIVE',
+         "onboardingCompleted" = true,
+         "onboardingStep" = greatest("onboardingStep", 99),
+         "productsOrServices" = coalesce(nullif("productsOrServices", ''), 'Meta Ads campaigns, lead ads, insights'),
+         "businessDetails" = coalesce(nullif("businessDetails", ''), 'Demo workspace for Meta Marketing API App Review.'),
+         "updatedAt" = now()
+       where id = $1`,
+      [tenantId]
+    );
+  }
+
+  const systemToken = env.META_SYSTEM_USER_TOKEN;
+  if (systemToken && tenantId) {
+    try {
+      await saveConnection({
+        tenantId,
+        profileId,
+        appKey: 'meta_ads',
+        accessToken: systemToken,
+        accountLabel: 'Jeenora Automation Bot',
+        metadata: { seededFrom: 'META_SYSTEM_USER_TOKEN', reviewDemo: true },
+        expiresAt: null
+      });
+    } catch (error) {
+      console.warn('[auth] reviewer demo: could not seed Meta Ads connection', error);
+    }
+  }
+}
+
+/**
+ * Env-gated Meta App Review login: exact REVIEWER_DEMO_EMAIL + REVIEWER_DEMO_PASSWORD only.
+ * Skips OTP and billing; returns the same session envelope as Google / email OTP.
+ */
+export async function reviewerDemoLogin(rawEmail: string, rawPassword: string, deviceId?: string) {
+  if (!isReviewerDemoEnabled()) {
+    throw new AppError(410, 'PASSWORD_AUTH_DISABLED', 'Please continue with Google or an email code.');
+  }
+  const email = rawEmail?.trim().toLowerCase() ?? '';
+  const password = rawPassword ?? '';
+  const expectedEmail = env.REVIEWER_DEMO_EMAIL!.trim().toLowerCase();
+  const expectedPassword = env.REVIEWER_DEMO_PASSWORD!;
+  if (!email || !password) throw AppError.badRequest('Email and password are required', 'REVIEWER_LOGIN_REQUIRED');
+  if (!safeEqual(email, expectedEmail) || !safeEqual(password, expectedPassword)) {
+    throw AppError.unauthorized('Invalid reviewer credentials', 'REVIEWER_LOGIN_INVALID');
+  }
+  const profileId = await findOrCreateProfile({ email, fullName: 'Meta App Reviewer' });
+  await ensureReviewerDemoWorkspace(profileId);
+  return issueSession(profileId, { deviceId, email, provider: 'email' });
 }
 
 export async function updateProfile(profileId: string, patch: Record<string, unknown>) {

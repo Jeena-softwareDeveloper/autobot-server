@@ -138,6 +138,44 @@ const effects: Record<string, Effect> = {
       }
     });
     return ['TASKS_HUB'];
+  },
+
+  /** Native Gmail send used when the owner approves a gmailSendMessage / send_gmail preview. */
+  send_gmail_native: async ({ tenantId, inputs, result }) => {
+    const { google } = await import('googleapis');
+    const { getAuthenticatedGoogleClient } = await import('../services/googleOAuthService');
+    const to = String(inputs['to'] ?? '');
+    const subject = String(inputs['subject'] ?? '');
+    const body = String(inputs['body'] ?? '');
+    const html = inputs['html'] === true || inputs['html'] === 'true';
+    if (!to || !subject || !body) {
+      throw new Error('to, subject and body are required to send Gmail');
+    }
+    const auth = await getAuthenticatedGoogleClient(tenantId);
+    const gmail = google.gmail({ version: 'v1', auth });
+    const profile = await gmail.users.getProfile({ userId: 'me' }).catch(() => null);
+    const from = profile?.data.emailAddress ?? null;
+    const contentType = html ? 'text/html; charset=UTF-8' : 'text/plain; charset=UTF-8';
+    const lines = [
+      `To: ${to}`,
+      from ? `From: ${from}` : null,
+      `Subject: ${subject}`,
+      'MIME-Version: 1.0',
+      `Content-Type: ${contentType}`,
+      '',
+      body
+    ].filter((line): line is string => line !== null);
+    const raw = Buffer.from(lines.join('\r\n'))
+      .toString('base64')
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/, '');
+    const sent = await gmail.users.messages.send({ userId: 'me', requestBody: { raw } });
+    result['messageId'] = sent.data.id ?? null;
+    result['threadId'] = sent.data.threadId ?? null;
+    result['to'] = to;
+    result['subject'] = subject;
+    return ['TASKS_HUB'];
   }
 };
 

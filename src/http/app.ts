@@ -15,6 +15,7 @@ const PUBLIC = [
   /^\/auth\//,
   /^\/health$/,
   /^\/integrations\/oauth\/callback$/,
+  /^\/integrations\/google\/callback$/,
   /^\/tenants\/oauth\/[^/]+\/callback$/,
   /^\/oauth\/whatsapp\/callback$/,
   /^\/webhooks\//

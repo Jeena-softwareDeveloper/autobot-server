@@ -1,0 +1,19 @@
+{
+  "appKey": "gmail",
+  "tagline": "Send email via Google Workspace (one login)",
+  "featured": false,
+  "auth": {
+    "scopes": [
+      "https://www.googleapis.com/auth/drive.file",
+      "https://www.googleapis.com/auth/calendar.events",
+      "https://www.googleapis.com/auth/gmail.send"
+    ],
+    "clientIdEnv": "GOOGLE_OAUTH_CLIENT_ID",
+    "clientSecretEnv": "GOOGLE_CLIENT_SECRET",
+    "redirectUriEnv": "GOOGLE_REDIRECT_URI",
+    "extraAuthParams": {
+      "access_type": "offline",
+      "prompt": "consent"
+    }
+  }
+}

@@ -61,6 +61,22 @@ export const mastra = new Mastra({
     apiPrefix: '/mastra',
     // Chat attachments (PDF/image base64) need headroom above the 4.5 MB default.
     bodySizeLimit: 15 * 1024 * 1024,
+    // Mastra's default allowHeaders omit x-tenant-id; Expo web then fails CORS
+    // (preflight 204, actual XHR blocked) even though restApp also sets cors.
+    cors: {
+      origin: '*',
+      allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+      allowHeaders: [
+        'Content-Type',
+        'Authorization',
+        'A2A-Version',
+        'x-mastra-client-type',
+        'x-mastra-dev-playground',
+        'x-tenant-id'
+      ],
+      exposeHeaders: ['Content-Length', 'X-Requested-With'],
+      credentials: false
+    },
     // Belt: intercept legal URLs before welcome catch-all.
     middleware: [legalPagesMiddleware],
     apiRoutes: [

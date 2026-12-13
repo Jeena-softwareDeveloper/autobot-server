@@ -10,8 +10,8 @@
   "aliases": ["facebook ads", "instagram ads", "meta", "facebook", "ads"],
   "auth": {
     "authType": "OAUTH2",
-    "authUrl": "https://www.facebook.com/v21.0/dialog/oauth",
-    "tokenUrl": "https://graph.facebook.com/v21.0/oauth/access_token",
+    "authUrl": "https://www.facebook.com/v26.0/dialog/oauth",
+    "tokenUrl": "https://graph.facebook.com/v26.0/oauth/access_token",
     "scopes": ["ads_read", "ads_management", "business_management", "pages_show_list", "leads_retrieval"],
     "scopesEnv": "META_ADS_SCOPES",
     "clientIdEnv": "META_APP_ID",
@@ -25,14 +25,14 @@
       {
         "id": "longLived",
         "method": "GET",
-        "url": "https://graph.facebook.com/v21.0/oauth/access_token?grant_type=fb_exchange_token&client_id={{env.META_APP_ID}}&client_secret={{env.META_APP_SECRET}}&fb_exchange_token={{credentials.accessToken}}",
+        "url": "https://graph.facebook.com/v26.0/oauth/access_token?grant_type=fb_exchange_token&client_id={{env.META_APP_ID}}&client_secret={{env.META_APP_SECRET}}&fb_exchange_token={{credentials.accessToken}}",
         "optional": true,
         "saveCredentials": { "accessToken": "access_token" }
       },
       {
         "id": "me",
         "method": "GET",
-        "url": "https://graph.facebook.com/v21.0/me?fields=id,name",
+        "url": "https://graph.facebook.com/v26.0/me?fields=id,name",
         "auth": "bearer",
         "account": { "externalAccountId": "id", "accountLabel": "name" },
         "saveMetadata": { "metaUserName": "name" }
@@ -40,7 +40,7 @@
       {
         "id": "adAccounts",
         "method": "GET",
-        "url": "https://graph.facebook.com/v21.0/me/adaccounts?fields=id,name,currency&limit=25",
+        "url": "https://graph.facebook.com/v26.0/me/adaccounts?fields=id,name,currency&limit=25",
         "auth": "bearer",
         "optional": true,
         "saveMetadata": {
@@ -52,7 +52,7 @@
       {
         "id": "pages",
         "method": "GET",
-        "url": "https://graph.facebook.com/v21.0/me/accounts?fields=id,name&limit=25",
+        "url": "https://graph.facebook.com/v26.0/me/accounts?fields=id,name&limit=25",
         "auth": "bearer",
         "optional": true,
         "saveMetadata": { "pageId": "data.0.id", "pages": "data" }
@@ -68,7 +68,7 @@
     "fetch": {
       "id": "record",
       "method": "GET",
-      "url": "https://graph.facebook.com/v21.0/{{item.leadgen_id}}?fields=field_data,created_time,ad_id,campaign_id,form_id",
+      "url": "https://graph.facebook.com/v26.0/{{item.leadgen_id}}?fields=field_data,created_time,ad_id,campaign_id,form_id",
       "auth": "bearer"
     },
     "fields": {
@@ -89,7 +89,7 @@
         {
           "id": "campaigns",
           "method": "GET",
-          "url": "https://graph.facebook.com/v21.0/{{metadata.adAccountId}}/campaigns?fields=id,name,status,objective,daily_budget,created_time&limit=25",
+          "url": "https://graph.facebook.com/v26.0/{{metadata.adAccountId}}/campaigns?fields=id,name,status,objective,daily_budget,created_time&limit=25",
           "auth": "bearer"
         }
       ],
@@ -117,7 +117,7 @@
         {
           "id": "insights",
           "method": "GET",
-          "url": "https://graph.facebook.com/v21.0/{{metadata.adAccountId}}/insights?fields=spend,reach,impressions,clicks&date_preset={{inputs.datePreset}}",
+          "url": "https://graph.facebook.com/v26.0/{{metadata.adAccountId}}/insights?fields=spend,reach,impressions,clicks&date_preset={{inputs.datePreset}}",
           "auth": "bearer"
         }
       ],
@@ -142,7 +142,7 @@
         {
           "id": "campaign",
           "method": "POST",
-          "url": "https://graph.facebook.com/v21.0/{{metadata.adAccountId}}/campaigns",
+          "url": "https://graph.facebook.com/v26.0/{{metadata.adAccountId}}/campaigns",
           "auth": "bearer",
           "bodyType": "form",
           "body": {
@@ -156,7 +156,7 @@
         {
           "id": "adset",
           "method": "POST",
-          "url": "https://graph.facebook.com/v21.0/{{metadata.adAccountId}}/adsets",
+          "url": "https://graph.facebook.com/v26.0/{{metadata.adAccountId}}/adsets",
           "auth": "bearer",
           "bodyType": "form",
           "body": {
@@ -174,7 +174,7 @@
           "id": "creative",
           "when": "{{metadata.pageId}}",
           "method": "POST",
-          "url": "https://graph.facebook.com/v21.0/{{metadata.adAccountId}}/adcreatives",
+          "url": "https://graph.facebook.com/v26.0/{{metadata.adAccountId}}/adcreatives",
           "auth": "bearer",
           "bodyType": "form",
           "body": {
@@ -197,7 +197,7 @@
           "id": "ad",
           "when": "{{steps.creative.id}}",
           "method": "POST",
-          "url": "https://graph.facebook.com/v21.0/{{metadata.adAccountId}}/ads",
+          "url": "https://graph.facebook.com/v26.0/{{metadata.adAccountId}}/ads",
           "auth": "bearer",
           "bodyType": "form",
           "body": {
@@ -238,7 +238,7 @@
         {
           "id": "update",
           "method": "POST",
-          "url": "https://graph.facebook.com/v21.0/{{inputs.campaignId}}",
+          "url": "https://graph.facebook.com/v26.0/{{inputs.campaignId}}",
           "auth": "bearer",
           "bodyType": "form",
           "body": { "status": "{{inputs.status}}" }

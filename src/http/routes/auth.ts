@@ -1,6 +1,18 @@
 import { Hono } from 'hono';
 import { AppError } from '../../lib/errors';
-import { deviceLogin, deviceLookup, forgetDevice, getProfile, googleLogin, refreshAccessToken, sendEmailOtp, updateProfile, verifyEmailOtp } from '../../domain/auth';
+import {
+  deviceLogin,
+  deviceLookup,
+  forgetDevice,
+  getProfile,
+  googleLogin,
+  isReviewerDemoEnabled,
+  refreshAccessToken,
+  reviewerDemoLogin,
+  sendEmailOtp,
+  updateProfile,
+  verifyEmailOtp
+} from '../../domain/auth';
 import { generateText } from '../../lib/llm';
 import { createTenant, completeOnboarding, getOnboardingDraft, saveOnboardingDraft } from '../../domain/tenantAdmin';
 import { listTenantsForProfile } from '../../domain/tenants';
@@ -27,8 +39,20 @@ export const authRoutes = new Hono<AppEnv>()
   .post('/auth/signup', () => {
     throw new AppError(410, 'PASSWORD_AUTH_DISABLED', 'Please continue with Google or an email code.');
   })
-  .post('/auth/login', () => {
-    throw new AppError(410, 'PASSWORD_AUTH_DISABLED', 'Please continue with Google or an email code.');
+  /** Env-gated Meta App Review password login (same envelope as OTP / Google). */
+  .post('/auth/login', async (c) => {
+    if (!isReviewerDemoEnabled()) {
+      throw new AppError(410, 'PASSWORD_AUTH_DISABLED', 'Please continue with Google or an email code.');
+    }
+    const b = await body<{ email?: string; password?: string; deviceId?: string }>(c);
+    return ok(c, await reviewerDemoLogin(b.email ?? '', b.password ?? '', b.deviceId));
+  })
+  .post('/auth/reviewer-demo', async (c) => {
+    if (!isReviewerDemoEnabled()) {
+      throw new AppError(410, 'PASSWORD_AUTH_DISABLED', 'Please continue with Google or an email code.');
+    }
+    const b = await body<{ email?: string; password?: string; deviceId?: string }>(c);
+    return ok(c, await reviewerDemoLogin(b.email ?? '', b.password ?? '', b.deviceId));
   });
 
 export const profileRoutes = new Hono<AppEnv>()

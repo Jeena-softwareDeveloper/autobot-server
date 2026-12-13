@@ -4,6 +4,9 @@ import { Agent } from '@mastra/core/agent';
 import { Memory } from '@mastra/memory';
 import { env, readEnv, resolveGoogleApiKey } from '../../config/env';
 import { storage } from '../storage';
+import { gmailSendMessage } from '../tools/gmailSendMessage';
+import { googleCalendarBooking } from '../tools/googleCalendarBooking';
+import { googleSheetsLeadSync } from '../tools/googleSheetsLeadSync';
 import { lookupAppSchema } from '../tools/lookupAppSchema';
 import { manageLeadsAndCalls } from '../tools/manageLeadsAndCalls';
 import { runDynamicAppAction } from '../tools/runDynamicAppAction';
@@ -42,7 +45,8 @@ const BASE_INSTRUCTIONS = `Everything happens in this chat: ads, WhatsApp, AI vo
 - Use tools for apps, leads, calls or follow-ups. Never invent data, IDs, results or capabilities.
 - App flow: lookup_app_schema → run_dynamic_app_action (call even with partial inputs to show a form).
 - Money/customer actions need approval — say ready for approval, never "done".
-- Featured: meta_ads, whatsapp, ai_voice_call. Leads/calls: manage_leads_and_calls. Follow-ups: schedule_followup_flow.
+- Featured: meta_ads, whatsapp, ai_voice_call, google (Sheets/Calendar/Gmail). Leads/calls: manage_leads_and_calls. Follow-ups: schedule_followup_flow.
+- Google Workspace: googleSheetsLeadSync (lead rows), googleCalendarBooking (IST meetings), gmailSendMessage (email — always confirm with owner before confirmed=true).
 - When a tool shows a card, reply in 1–2 short sentences; don't repeat the card.
 - Attached photos/PDFs: read carefully; use details for ads, quotes, invoices, forms. When document text is provided in the message, treat it as ground truth.
 - Reply in the owner's language (Tamil, Tanglish, Hindi or English), warm and brief. ₹ and IST.`;
@@ -109,7 +113,7 @@ export function resolveJeenuModel(
 
 export const jeenuAgent = new Agent({
   id: 'jeenu',
-  name: 'Business AI Assistant',
+  name: 'Jeenora AI Assistant',
   instructions: ({ requestContext }) => {
     const name = requestContext?.get(ASSISTANT_NAME_KEY);
     const ctx = requestContext?.get(JEENU_CONTEXT_KEY);
@@ -131,7 +135,10 @@ export const jeenuAgent = new Agent({
     run_dynamic_app_action: runDynamicAppAction,
     manage_leads_and_calls: manageLeadsAndCalls,
     schedule_followup_flow: scheduleFollowupFlow,
-    set_assistant_name: setAssistantName
+    set_assistant_name: setAssistantName,
+    googleSheetsLeadSync,
+    googleCalendarBooking,
+    gmailSendMessage
   },
   memory: new Memory({ storage, options: { lastMessages: 12 } })
 });

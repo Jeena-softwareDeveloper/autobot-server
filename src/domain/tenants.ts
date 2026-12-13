@@ -1,7 +1,7 @@
 import { ensureServerTables, json, query, queryOne } from '../db/pool';
 
 /** Used in prompts, WhatsApp and calls until the owner names their assistant. */
-export const DEFAULT_ASSISTANT_NAME = 'AI Assistant';
+export const DEFAULT_ASSISTANT_NAME = 'Jeenora AI';
 export const MAX_ASSISTANT_NAME_LENGTH = 40;
 
 export interface TenantRow {

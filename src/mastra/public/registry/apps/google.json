@@ -1,0 +1,75 @@
+{
+  "appKey": "google",
+  "displayName": "Google Workspace",
+  "description": "Sheets lead sync, Calendar bookings, and Gmail send — one Google login unlocks all three.",
+  "tagline": "Sheets, Calendar & Gmail in one tap",
+  "logoUrl": "https://cdn.activepieces.com/pieces/google-sheets.png",
+  "category": "PRODUCTIVITY",
+  "featured": true,
+  "featuredRank": 3,
+  "aliases": [
+    "google workspace",
+    "googlesheets",
+    "google sheets",
+    "gmail",
+    "google calendar",
+    "googlecalendar",
+    "sheets",
+    "calendar"
+  ],
+  "auth": {
+    "authType": "OAUTH2",
+    "authUrl": "https://accounts.google.com/o/oauth2/auth",
+    "tokenUrl": "https://oauth2.googleapis.com/token",
+    "scopes": [
+      "https://www.googleapis.com/auth/drive.file",
+      "https://www.googleapis.com/auth/calendar.events",
+      "https://www.googleapis.com/auth/gmail.send"
+    ],
+    "clientIdEnv": "GOOGLE_OAUTH_CLIENT_ID",
+    "clientSecretEnv": "GOOGLE_CLIENT_SECRET",
+    "redirectUriEnv": "GOOGLE_REDIRECT_URI",
+    "extraAuthParams": {
+      "access_type": "offline",
+      "prompt": "consent"
+    }
+  },
+  "actions": [
+    {
+      "key": "sync_leads_to_sheet",
+      "name": "Sync leads to Google Sheet",
+      "description": "Create or append lead rows (Name, Phone, Source, Notes, Timestamp) via the native googleSheetsLeadSync tool.",
+      "requiresApproval": false,
+      "props": {
+        "name": { "type": "SHORT_TEXT", "displayName": "Name", "required": true },
+        "phone": { "type": "SHORT_TEXT", "displayName": "Phone", "required": false },
+        "source": { "type": "SHORT_TEXT", "displayName": "Source", "required": false },
+        "notes": { "type": "LONG_TEXT", "displayName": "Notes", "required": false }
+      }
+    },
+    {
+      "key": "book_calendar_event",
+      "name": "Book Calendar follow-up",
+      "description": "List slots or create/update follow-up meetings in IST via googleCalendarBooking.",
+      "requiresApproval": false,
+      "props": {
+        "title": { "type": "SHORT_TEXT", "displayName": "Title", "required": true },
+        "startAt": { "type": "DATE_TIME", "displayName": "Start (IST)", "required": true },
+        "endAt": { "type": "DATE_TIME", "displayName": "End (IST)", "required": false }
+      }
+    },
+    {
+      "key": "send_gmail",
+      "name": "Send Gmail message",
+      "description": "Send plain/HTML email via gmailSendMessage — requires explicit owner confirmation.",
+      "requiresApproval": true,
+      "effects": ["send_gmail_native"],
+      "props": {
+        "to": { "type": "SHORT_TEXT", "displayName": "To", "required": true },
+        "subject": { "type": "SHORT_TEXT", "displayName": "Subject", "required": true },
+        "body": { "type": "LONG_TEXT", "displayName": "Body", "required": true },
+        "html": { "type": "CHECKBOX", "displayName": "HTML body", "required": false, "defaultValue": false }
+      }
+    }
+  ]
+}

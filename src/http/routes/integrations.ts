@@ -6,6 +6,15 @@ import { listConnections } from '../../registry/connections';
 import { executeAction, findAction, isExecutable } from '../../registry/executor';
 import { autoCreateApp, connectApp, disconnectApp, getLiveDashboard, requireApp, runLiveAction, setAppActive } from '../../registry/integrationService';
 import { appDeepLink, completeOAuthCallback } from '../../registry/oauth';
+import {
+  buildGoogleAuthorizationUrl,
+  completeGoogleOAuthCallback,
+  disconnectGoogle,
+  getGoogleConnectionEmail,
+  googleOAuthDeepLink,
+  isGoogleConnected,
+  isGoogleOAuthConfigured
+} from '../../services/googleOAuthService';
 import { body, ok, type AppEnv } from '../core';
 
 /** Old `/tenants/oauth/:provider` names (META_ADS, WHATSAPP_CLOUD) resolve through app keys and aliases. */
@@ -13,6 +22,9 @@ function appKeyForProvider(provider: string): string {
   const p = provider.toLowerCase().replace(/-/g, '_');
   if (p === 'meta_ads' || p === 'metaads') return 'meta_ads';
   if (p === 'whatsapp_cloud' || p === 'whatsapp' || p === 'wa') return 'whatsapp';
+  if (p === 'google' || p === 'gmail' || p === 'google_sheets' || p === 'googlesheets' || p === 'google_calendar' || p === 'googlecalendar') {
+    return 'google';
+  }
   const app = [...getBaseApps().values()].find((a) => a.appKey === p || a.aliases.includes(p));
   if (!app) throw AppError.notFound(`Unknown provider ${provider}`, 'PROVIDER_NOT_FOUND');
   return app.appKey;
@@ -28,8 +40,26 @@ async function oauthCallback(c: Context) {
   }
 }
 
+async function googleOAuthCallback(c: Context) {
+  const q = c.req.query();
+  try {
+    await completeGoogleOAuthCallback({
+      code: q['code'],
+      state: q['state'],
+      error: q['error_description'] ?? q['error']
+    });
+    return c.redirect(googleOAuthDeepLink({ app: 'google', status: 'connected' }), 302);
+  } catch (error) {
+    return c.redirect(
+      googleOAuthDeepLink({ app: 'google', status: 'error', reason: errorMessage(error).slice(0, 200) }),
+      302
+    );
+  }
+}
+
 export const oauthCallbackRoutes = new Hono<AppEnv>()
   .get('/integrations/oauth/callback', oauthCallback)
+  .get('/integrations/google/callback', googleOAuthCallback)
   .get('/tenants/oauth/:provider/callback', oauthCallback)
   .get('/oauth/whatsapp/callback', oauthCallback);
 
@@ -38,9 +68,42 @@ async function catalog(c: Context<AppEnv>) {
   return ok(c, await buildCatalog(tenantId, await listConnections(tenantId)));
 }
 
+async function googleConnect(c: Context<AppEnv>) {
+  if (!isGoogleOAuthConfigured()) {
+    throw AppError.unavailable(
+      'Google Workspace sign-in is not configured on this server yet.',
+      'GOOGLE_OAUTH_NOT_CONFIGURED'
+    );
+  }
+  const authUrl = buildGoogleAuthorizationUrl(c.get('tenantId'), c.get('profileId'));
+  return ok(c, {
+    mode: 'OAUTH_REDIRECT' as const,
+    appKey: 'google',
+    authUrl,
+    authorizationUrl: authUrl,
+    redirectPath: 'oauth-callback'
+  });
+}
+
 export const integrationRoutes = new Hono<AppEnv>()
   .get('/integrations', catalog)
   .get('/integrations/catalog', catalog)
+  .get('/integrations/google/connect', googleConnect)
+  .post('/integrations/google/connect', googleConnect)
+  .get('/integrations/google/status', async (c) => {
+    const connected = await isGoogleConnected(c.get('tenantId'));
+    return ok(c, {
+      connected,
+      status: connected ? 'CONNECTED' : 'DISCONNECTED',
+      email: connected ? await getGoogleConnectionEmail(c.get('tenantId')) : null
+    });
+  })
+  .delete('/integrations/google', async (c) => {
+    if (!(await disconnectGoogle(c.get('tenantId')))) {
+      throw AppError.notFound('Google Workspace is not connected', 'APP_NOT_CONNECTED');
+    }
+    return ok(c, { disconnected: true as const });
+  })
   .get('/integrations/:appKey/schema', async (c) => {
     const app = await requireApp(c.req.param('appKey'), c.get('tenantId'));
     return ok(c, {

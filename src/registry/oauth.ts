@@ -44,12 +44,13 @@ export async function buildAuthorizationUrl(app: AppDefinition, tenantId: string
     ...extra
   };
 
-  // Facebook Login for Business: when a config_id is present, scopes come from that
-  // configuration. Sending `scope` alongside it conflicts; match the working server
-  // by requiring response_type=code via override_default_response_type=true.
+  // Facebook Login for Business (Graph v26.0): when config_id is present, scopes come
+  // from that configuration — never append `scope`. Always send response_type=code
+  // with override_default_response_type=true so Meta returns an auth code.
   const configId = typeof params['config_id'] === 'string' ? params['config_id'].trim() : '';
   if (isFacebook && configId) {
     params['config_id'] = configId;
+    params['response_type'] = 'code';
     params['override_default_response_type'] = 'true';
     delete params['scope'];
   } else {

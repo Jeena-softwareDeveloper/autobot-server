@@ -240,7 +240,7 @@ const envKeyFor = (appKey: string) => appKey.toUpperCase().replace(/[^A-Z0-9]+/g
 /** OAuth client: app metadata env names → admin `IntegrationProvider` row → `OAUTH_<APP>_CLIENT_ID/SECRET`. */
 export async function resolveOAuthClient(app: AppDefinition): Promise<{ clientId: string; clientSecret: string } | null> {
   const provider = (await providerOverrides()).get(app.appKey);
-  const clientId =
+  let clientId =
     (app.auth.clientIdEnv && readEnv(app.auth.clientIdEnv)) ||
     provider?.clientId ||
     readEnv(`OAUTH_${envKeyFor(app.appKey)}_CLIENT_ID`);
@@ -248,6 +248,22 @@ export async function resolveOAuthClient(app: AppDefinition): Promise<{ clientId
     (app.auth.clientSecretEnv && readEnv(app.auth.clientSecretEnv)) ||
     tryDecrypt(provider?.clientSecretEncrypted) ||
     readEnv(`OAUTH_${envKeyFor(app.appKey)}_CLIENT_SECRET`);
+
+  // Google Workspace: prefer dedicated web client, then first GOOGLE_CLIENT_ID audience.
+  const googleFamily = new Set(['google', 'gmail', 'google-sheets', 'google-calendar']);
+  if (googleFamily.has(app.appKey) && (!clientId || !clientSecret)) {
+    const dedicated = readEnv('GOOGLE_OAUTH_CLIENT_ID');
+    const fallbackId = readEnv('GOOGLE_CLIENT_ID')?.split(',').map((s) => s.trim()).filter(Boolean)[0];
+    const gId = dedicated || fallbackId;
+    const gSecret = readEnv('GOOGLE_CLIENT_SECRET');
+    if (gId && gSecret) return { clientId: gId, clientSecret: gSecret };
+  }
+
+  // If GOOGLE_CLIENT_ID is a comma list and clientIdEnv pointed at it, take the first entry.
+  if (clientId?.includes(',')) {
+    clientId = clientId.split(',').map((s) => s.trim()).filter(Boolean)[0];
+  }
+
   return clientId && clientSecret ? { clientId, clientSecret } : null;
 }
 

@@ -7,6 +7,13 @@ import {
   isSarvamConfigured,
   releasePhoneFromPool
 } from '../integrations/sarvamVoice';
+import {
+  buildGoogleAuthorizationUrl,
+  disconnectGoogle,
+  GOOGLE_APP_KEY,
+  isGoogleConnectAppKey,
+  isGoogleOAuthConfigured
+} from '../services/googleOAuthService';
 import { appStatus, getApp, managedMode } from './appRegistry';
 import { disconnect, getConnection, saveConnection, updateConnectionMetadata } from './connections';
 import { executeAction, isExecutable } from './executor';
@@ -25,6 +32,24 @@ export async function connectApp(
   appKey: string,
   payload: { apiKey?: string; metadata?: Record<string, unknown> }
 ) {
+  // Unified Google Workspace OAuth — one login unlocks Sheets, Calendar & Gmail.
+  if (isGoogleConnectAppKey(appKey)) {
+    if (!isGoogleOAuthConfigured()) {
+      throw AppError.unavailable(
+        'Google Workspace sign-in is not configured on this server yet.',
+        'GOOGLE_OAUTH_NOT_CONFIGURED'
+      );
+    }
+    const authUrl = buildGoogleAuthorizationUrl(tenantId, profileId);
+    return {
+      mode: 'OAUTH_REDIRECT' as const,
+      appKey: GOOGLE_APP_KEY,
+      authUrl,
+      authorizationUrl: authUrl,
+      redirectPath: 'oauth-callback'
+    };
+  }
+
   const app = await requireApp(appKey, tenantId);
   if (app.source === 'mcp') throw AppError.badRequest('MCP apps are connected from the MCP server settings', 'MCP_APP');
 
@@ -120,6 +145,14 @@ export async function setAppActive(tenantId: string, appKey: string, active: boo
 }
 
 export async function disconnectApp(tenantId: string, appKey: string) {
+  if (isGoogleConnectAppKey(appKey)) {
+    if (!(await disconnectGoogle(tenantId))) throw AppError.notFound('App is not connected', 'APP_NOT_CONNECTED');
+    for (const key of [GOOGLE_APP_KEY, 'gmail', 'google-sheets', 'google-calendar']) {
+      dashboardCache.delete(`${tenantId}:${key}`);
+    }
+    return { disconnected: true as const };
+  }
+
   const app = await requireApp(appKey, tenantId);
   if (!(await disconnect(tenantId, appKey))) throw AppError.notFound('App is not connected', 'APP_NOT_CONNECTED');
   if (app.managed?.phonePool === 'sarvam') {

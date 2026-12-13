@@ -60,6 +60,11 @@ const schema = z.object({
   SARVAM_CONNECTION_ID: optional,
   SARVAM_WEBHOOK_SECRET: optional,
   DEV_FIXED_OTP: optional,
+  /** Meta App Review only — remove both vars after approval. */
+  REVIEWER_DEMO_EMAIL: optional,
+  REVIEWER_DEMO_PASSWORD: optional,
+  /** Never-expiry System User token for Meta Ads (paste on VPS; do not commit). */
+  META_SYSTEM_USER_TOKEN: optional,
   DEMO_MODE: z
     .string()
     .optional()
